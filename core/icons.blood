@@ -5,4 +5,223 @@ namespace rbcore
 @derive(Copy, Eq, Show)
 pub struct Icon { glyph: u32, color: u32 }
 
-pub fn icon_for(_name: str, _kind: Kind) -> Icon { Icon { glyph: 0, color: 0 } }
+priv const I_FILE: Icon = Icon { glyph: 0xf15bu32, color: 0x01d4d4d4u32 }
+priv const I_FOLDER: Icon = Icon { glyph: 0xf07bu32, color: 0x016f9bd8u32 }
+priv const I_LINK: Icon = Icon { glyph: 0xf0c1u32, color: 0x016f9bd8u32 }
+priv const I_BROKEN: Icon = Icon { glyph: 0xf127u32, color: 0x01e06c75u32 }
+
+priv const I_DL: Icon = Icon { glyph: 0xf019u32, color: 0x016f9bd8u32 }
+priv const I_DOCS: Icon = Icon { glyph: 0xf02du32, color: 0x01b8b8b8u32 }
+priv const I_PHOTOS: Icon = Icon { glyph: 0xf03eu32, color: 0x01e0a526u32 }
+priv const I_MUSIC: Icon = Icon { glyph: 0xf001u32, color: 0x01e94b7au32 }
+priv const I_VIDEO_CLIP: Icon = Icon { glyph: 0xf03du32, color: 0x01b64f8au32 }
+priv const I_HOME: Icon = Icon { glyph: 0xf015u32, color: 0x016f9bd8u32 }
+priv const I_PUBLIC: Icon = Icon { glyph: 0xf0c0u32, color: 0x016f9bd8u32 }
+priv const I_TEMPLATES: Icon = Icon { glyph: 0xf0f6u32, color: 0x01888888u32 }
+priv const I_FLASK: Icon = Icon { glyph: 0xf0c3u32, color: 0x01ffd43bu32 }
+priv const I_CACHE: Icon = Icon { glyph: 0xf1c0u32, color: 0x01d4a017u32 }
+priv const I_LIB: Icon = Icon { glyph: 0xf02du32, color: 0x01b8b8b8u32 }
+priv const I_SRC: Icon = Icon { glyph: 0xf121u32, color: 0x01a9b7c6u32 }
+priv const I_BUILD: Icon = Icon { glyph: 0xf0adu32, color: 0x016e7680u32 }
+
+priv const I_GIT: Icon = Icon { glyph: 0xe702u32, color: 0x01f1502fu32 }
+priv const I_DOCKER: Icon = Icon { glyph: 0xf308u32, color: 0x012496edu32 }
+priv const I_NPM: Icon = Icon { glyph: 0xe71eu32, color: 0x01cb3837u32 }
+priv const I_YARN: Icon = Icon { glyph: 0xe718u32, color: 0x012c8e6cu32 }
+priv const I_NODE: Icon = Icon { glyph: 0xe718u32, color: 0x0168a063u32 }
+priv const I_MAKE: Icon = Icon { glyph: 0xf0adu32, color: 0x016e7680u32 }
+priv const I_LICENSE: Icon = Icon { glyph: 0xf0a3u32, color: 0x01d4d4d4u32 }
+priv const I_VIM: Icon = Icon { glyph: 0xe62bu32, color: 0x01019733u32 }
+priv const I_BREW: Icon = Icon { glyph: 0xe718u32, color: 0x01fbb040u32 }
+priv const I_APPLE: Icon = Icon { glyph: 0xf179u32, color: 0x01d4d4d4u32 }
+priv const I_VAGRANT: Icon = Icon { glyph: 0xf108u32, color: 0x01156bb3u32 }
+priv const I_CONFIG: Icon = Icon { glyph: 0xf013u32, color: 0x0194a3b8u32 }
+priv const I_KEY: Icon = Icon { glyph: 0xf084u32, color: 0x01f0c040u32 }
+priv const I_LOCK: Icon = Icon { glyph: 0xf023u32, color: 0x01f0c040u32 }
+priv const I_TORRENT: Icon = Icon { glyph: 0xf019u32, color: 0x016f9bd8u32 }
+priv const I_SERVICE: Icon = Icon { glyph: 0xf013u32, color: 0x0194a3b8u32 }
+priv const I_DIFF: Icon = Icon { glyph: 0xf440u32, color: 0x01a9b7c6u32 }
+priv const I_BAK: Icon = Icon { glyph: 0xf1f8u32, color: 0x01d4a017u32 }
+
+priv const I_PY: Icon = Icon { glyph: 0xe73cu32, color: 0x013572a5u32 }
+priv const I_RS: Icon = Icon { glyph: 0xe7a8u32, color: 0x01dea584u32 }
+priv const I_JS: Icon = Icon { glyph: 0xe74eu32, color: 0x01f7df1eu32 }
+priv const I_JSX: Icon = Icon { glyph: 0xe7bau32, color: 0x0161dafbu32 }
+priv const I_TS: Icon = Icon { glyph: 0xe628u32, color: 0x013178c6u32 }
+priv const I_GO: Icon = Icon { glyph: 0xe627u32, color: 0x0100add8u32 }
+priv const I_JAVA: Icon = Icon { glyph: 0xe738u32, color: 0x01ed8b00u32 }
+priv const I_RB: Icon = Icon { glyph: 0xe739u32, color: 0x01cc342du32 }
+priv const I_PHP: Icon = Icon { glyph: 0xe73du32, color: 0x01777bb3u32 }
+priv const I_C: Icon = Icon { glyph: 0xe61eu32, color: 0x01555555u32 }
+priv const I_CPP: Icon = Icon { glyph: 0xe61du32, color: 0x01f34b7du32 }
+priv const I_CS: Icon = Icon { glyph: 0xe648u32, color: 0x01682a75u32 }
+priv const I_SWIFT: Icon = Icon { glyph: 0xe755u32, color: 0x01f05138u32 }
+priv const I_KT: Icon = Icon { glyph: 0xe634u32, color: 0x01a97bffu32 }
+priv const I_LUA: Icon = Icon { glyph: 0xe620u32, color: 0x01000080u32 }
+priv const I_SH: Icon = Icon { glyph: 0xf489u32, color: 0x014eaa25u32 }
+priv const I_PS1: Icon = Icon { glyph: 0xf489u32, color: 0x01012058u32 }
+priv const I_BAT: Icon = Icon { glyph: 0xf17au32, color: 0x010078d7u32 }
+priv const I_SQL: Icon = Icon { glyph: 0xf1c0u32, color: 0x01006bb3u32 }
+priv const I_NIX: Icon = Icon { glyph: 0xf313u32, color: 0x017e7effu32 }
+priv const I_TF: Icon = Icon { glyph: 0xe69au32, color: 0x017b42bcu32 }
+priv const I_PROTO: Icon = Icon { glyph: 0xe60bu32, color: 0x01d4d4d4u32 }
+priv const I_GRAPHQL: Icon = Icon { glyph: 0xe662u32, color: 0x01e10098u32 }
+priv const I_WASM: Icon = Icon { glyph: 0xe6a1u32, color: 0x016544ffu32 }
+priv const I_ASM: Icon = Icon { glyph: 0xe637u32, color: 0x016e4c9eu32 }
+priv const I_HTML: Icon = Icon { glyph: 0xe736u32, color: 0x01e34f26u32 }
+priv const I_CSS: Icon = Icon { glyph: 0xe749u32, color: 0x01264de4u32 }
+priv const I_LESS: Icon = Icon { glyph: 0xe758u32, color: 0x011d365du32 }
+priv const I_VUE: Icon = Icon { glyph: 0xf0844u32, color: 0x0141b883u32 }
+priv const I_SVELTE: Icon = Icon { glyph: 0xe697u32, color: 0x01ff3e00u32 }
+priv const I_ASTRO: Icon = Icon { glyph: 0xe6b3u32, color: 0x01ff5f03u32 }
+priv const I_JSON: Icon = Icon { glyph: 0xe60bu32, color: 0x01cbcb41u32 }
+priv const I_YAML: Icon = Icon { glyph: 0xf481u32, color: 0x01cb171eu32 }
+priv const I_TOML: Icon = Icon { glyph: 0xe6b2u32, color: 0x019c422du32 }
+priv const I_XML: Icon = Icon { glyph: 0xe619u32, color: 0x01e37933u32 }
+priv const I_CSV: Icon = Icon { glyph: 0xf1c3u32, color: 0x01217346u32 }
+priv const I_MD: Icon = Icon { glyph: 0xf48au32, color: 0x01519abau32 }
+priv const I_TXT: Icon = Icon { glyph: 0xf0f6u32, color: 0x01d4d4d4u32 }
+priv const I_PDF: Icon = Icon { glyph: 0xf1c1u32, color: 0x01ec1c24u32 }
+priv const I_DOC: Icon = Icon { glyph: 0xf1c2u32, color: 0x012b579au32 }
+priv const I_SHEET: Icon = Icon { glyph: 0xf1c3u32, color: 0x01217346u32 }
+priv const I_SLIDE: Icon = Icon { glyph: 0xf1c4u32, color: 0x01d24726u32 }
+priv const I_EBOOK: Icon = Icon { glyph: 0xf02du32, color: 0x018a4b08u32 }
+priv const I_TEX: Icon = Icon { glyph: 0xe69bu32, color: 0x01008080u32 }
+priv const I_IMAGE: Icon = Icon { glyph: 0xf1c5u32, color: 0x01e0a526u32 }
+priv const I_AUDIO: Icon = Icon { glyph: 0xf1c7u32, color: 0x01e94b7au32 }
+priv const I_VIDEO: Icon = Icon { glyph: 0xf1c8u32, color: 0x01b64f8au32 }
+priv const I_ARCHIVE: Icon = Icon { glyph: 0xf1c6u32, color: 0x01c9a227u32 }
+priv const I_PACKAGE: Icon = Icon { glyph: 0xf17cu32, color: 0x01e95420u32 }
+priv const I_WIN: Icon = Icon { glyph: 0xf17au32, color: 0x010078d7u32 }
+priv const I_FONT: Icon = Icon { glyph: 0xf031u32, color: 0x01b8b8b8u32 }
+
+/// Folder names, lowercase, matched only for `.Dir` entries.
+priv const DIR_TABLE: [(str, Icon); 32] = [
+    ("downloads", I_DL), ("documents", I_DOCS), ("pictures", I_PHOTOS), ("photos", I_PHOTOS),
+    ("music", I_MUSIC), ("videos", I_VIDEO_CLIP), ("desktop", I_APPLE), ("public", I_PUBLIC),
+    ("templates", I_TEMPLATES), ("home", I_HOME), (".git", I_GIT), (".config", I_CONFIG),
+    (".local", I_CONFIG), (".cache", I_CACHE), (".ssh", I_KEY), ("src", I_SRC),
+    ("node_modules", I_NODE), ("bin", I_SH), ("lib", I_LIB), ("test", I_FLASK),
+    ("tests", I_FLASK), ("tmp", I_BAK), ("build", I_BUILD), ("dist", I_BUILD),
+    ("target", I_RS), ("venv", I_PY), (".venv", I_PY), ("assets", I_IMAGE),
+    ("images", I_IMAGE), ("scripts", I_SH), ("docs", I_DOCS), ("vendor", I_PUBLIC),
+]
+
+/// Exact file names, lowercase. They win over the extension.
+priv const NAME_TABLE: [(str, Icon); 79] = [
+    ("dockerfile", I_DOCKER), ("dockerfile.dev", I_DOCKER), ("dockerfile.prod", I_DOCKER),
+    ("docker-compose.yml", I_DOCKER), ("docker-compose.yaml", I_DOCKER), ("compose.yml", I_DOCKER),
+    ("compose.yaml", I_DOCKER), (".dockerignore", I_DOCKER),
+    ("makefile", I_MAKE), ("gnumakefile", I_MAKE), ("cmakelists.txt", I_MAKE), ("justfile", I_MAKE),
+    ("procfile", I_MAKE), ("vagrantfile", I_VAGRANT),
+    (".gitignore", I_GIT), (".gitattributes", I_GIT), (".gitmodules", I_GIT), (".gitconfig", I_GIT),
+    (".gitkeep", I_GIT),
+    ("package.json", I_NPM), ("package-lock.json", I_NPM), ("npm-shrinkwrap.json", I_NPM),
+    (".npmrc", I_NPM), (".npmignore", I_NPM), ("pnpm-lock.yaml", I_NPM),
+    ("yarn.lock", I_YARN), (".yarnrc", I_YARN), ("brewfile", I_BREW),
+    ("cargo.toml", I_RS), ("cargo.lock", I_RS), ("rust-toolchain.toml", I_RS), (".rustfmt.toml", I_RS),
+    ("go.mod", I_GO), ("go.sum", I_GO), ("go.work", I_GO),
+    ("gemfile", I_RB), ("gemfile.lock", I_RB), ("rakefile", I_RB),
+    ("pyproject.toml", I_PY), ("setup.py", I_PY), ("requirements.txt", I_PY), ("pipfile", I_PY),
+    ("pipfile.lock", I_PY), ("poetry.lock", I_PY), (".python-version", I_PY),
+    (".bashrc", I_SH), (".bash_profile", I_SH), (".zshrc", I_SH), (".zprofile", I_SH),
+    (".profile", I_SH), (".zsh_history", I_SH), (".tmux.conf", I_SH),
+    (".vimrc", I_VIM), (".gvimrc", I_VIM),
+    (".env", I_KEY), (".env.local", I_KEY), (".env.example", I_KEY),
+    ("readme", I_MD), ("readme.md", I_MD), ("readme.rst", I_MD), ("changelog", I_MD), ("changelog.md", I_MD),
+    ("license", I_LICENSE), ("license.md", I_LICENSE), ("license.txt", I_LICENSE), ("copying", I_LICENSE),
+    ("tsconfig.json", I_TS), ("jsconfig.json", I_TS),
+    (".editorconfig", I_CONFIG), (".prettierrc", I_CONFIG), (".eslintrc", I_CONFIG),
+    (".eslintignore", I_CONFIG), (".prettierignore", I_CONFIG), (".babelrc", I_CONFIG),
+    (".ds_store", I_APPLE), ("flake.nix", I_NIX), ("flake.lock", I_NIX), ("default.nix", I_NIX),
+    ("shell.nix", I_NIX),
+]
+
+/// File extensions, lowercase. The last extension of a name is used.
+priv const EXT_TABLE: [(str, Icon); 225] = [
+    ("py", I_PY), ("pyc", I_PY), ("pyi", I_PY), ("pyo", I_PY), ("pyw", I_PY), ("ipynb", I_PY),
+    ("rs", I_RS), ("rlib", I_RS), ("rmeta", I_RS),
+    ("js", I_JS), ("mjs", I_JS), ("cjs", I_JS), ("jsx", I_JSX),
+    ("ts", I_TS), ("mts", I_TS), ("cts", I_TS), ("tsx", I_JSX),
+    ("go", I_GO), ("java", I_JAVA), ("class", I_JAVA), ("jar", I_JAVA),
+    ("rb", I_RB), ("gemspec", I_RB), ("erb", I_RB),
+    ("php", I_PHP), ("phtml", I_PHP),
+    ("c", I_C), ("h", I_C),
+    ("cc", I_CPP), ("cpp", I_CPP), ("cxx", I_CPP), ("hpp", I_CPP), ("hh", I_CPP), ("hxx", I_CPP),
+    ("cs", I_CS), ("csproj", I_CS), ("sln", I_CS),
+    ("swift", I_SWIFT), ("kt", I_KT), ("kts", I_KT), ("lua", I_LUA),
+    ("sh", I_SH), ("bash", I_SH), ("zsh", I_SH), ("fish", I_SH),
+    ("ps1", I_PS1), ("psm1", I_PS1), ("bat", I_BAT), ("cmd", I_BAT),
+    ("sql", I_SQL), ("sqlite", I_SQL), ("sqlite3", I_SQL), ("db", I_SQL),
+    ("nix", I_NIX), ("hcl", I_TF), ("tf", I_TF), ("tfvars", I_TF),
+    ("proto", I_PROTO), ("graphql", I_GRAPHQL), ("gql", I_GRAPHQL),
+    ("wasm", I_WASM), ("wat", I_WASM), ("asm", I_ASM), ("s", I_ASM),
+    ("html", I_HTML), ("htm", I_HTML), ("xhtml", I_HTML),
+    ("css", I_CSS), ("scss", I_CSS), ("sass", I_CSS), ("less", I_LESS),
+    ("vue", I_VUE), ("svelte", I_SVELTE), ("astro", I_ASTRO),
+    ("json", I_JSON), ("jsonc", I_JSON), ("json5", I_JSON), ("geojson", I_JSON),
+    ("yaml", I_YAML), ("yml", I_YAML), ("toml", I_TOML),
+    ("xml", I_XML), ("xsd", I_XML), ("xsl", I_XML), ("plist", I_XML),
+    ("csv", I_CSV), ("tsv", I_CSV),
+    ("md", I_MD), ("markdown", I_MD), ("mdown", I_MD), ("mkd", I_MD),
+    ("rst", I_MD), ("adoc", I_MD),
+    ("txt", I_TXT), ("text", I_TXT), ("log", I_TXT),
+    ("pdf", I_PDF),
+    ("doc", I_DOC), ("docx", I_DOC), ("odt", I_DOC), ("rtf", I_DOC),
+    ("xls", I_SHEET), ("xlsx", I_SHEET), ("ods", I_SHEET),
+    ("ppt", I_SLIDE), ("pptx", I_SLIDE), ("odp", I_SLIDE),
+    ("epub", I_EBOOK), ("mobi", I_EBOOK), ("azw3", I_EBOOK),
+    ("tex", I_TEX), ("sty", I_TEX), ("bib", I_TEX),
+    ("png", I_IMAGE), ("jpg", I_IMAGE), ("jpeg", I_IMAGE), ("gif", I_IMAGE), ("webp", I_IMAGE),
+    ("bmp", I_IMAGE), ("tif", I_IMAGE), ("tiff", I_IMAGE), ("svg", I_IMAGE), ("ico", I_IMAGE),
+    ("icns", I_IMAGE), ("psd", I_IMAGE), ("ai", I_IMAGE), ("eps", I_IMAGE), ("xcf", I_IMAGE),
+    ("heic", I_IMAGE), ("heif", I_IMAGE), ("avif", I_IMAGE),
+    ("mp3", I_AUDIO), ("wav", I_AUDIO), ("flac", I_AUDIO), ("ogg", I_AUDIO), ("oga", I_AUDIO),
+    ("opus", I_AUDIO), ("m4a", I_AUDIO), ("aac", I_AUDIO), ("wma", I_AUDIO), ("mid", I_AUDIO),
+    ("midi", I_AUDIO), ("aiff", I_AUDIO),
+    ("mp4", I_VIDEO), ("mkv", I_VIDEO), ("webm", I_VIDEO), ("avi", I_VIDEO), ("mov", I_VIDEO),
+    ("flv", I_VIDEO), ("wmv", I_VIDEO), ("m4v", I_VIDEO), ("ogv", I_VIDEO), ("mpg", I_VIDEO),
+    ("mpeg", I_VIDEO), ("3gp", I_VIDEO),
+    ("srt", I_VIDEO), ("vtt", I_VIDEO), ("ass", I_VIDEO), ("sub", I_VIDEO),
+    ("zip", I_ARCHIVE), ("tar", I_ARCHIVE), ("gz", I_ARCHIVE), ("tgz", I_ARCHIVE), ("bz2", I_ARCHIVE),
+    ("tbz", I_ARCHIVE), ("xz", I_ARCHIVE), ("txz", I_ARCHIVE), ("zst", I_ARCHIVE), ("rar", I_ARCHIVE),
+    ("7z", I_ARCHIVE), ("lz", I_ARCHIVE), ("lzma", I_ARCHIVE), ("lz4", I_ARCHIVE), ("cab", I_ARCHIVE),
+    ("cpio", I_ARCHIVE), ("iso", I_ARCHIVE), ("whl", I_ARCHIVE), ("egg", I_ARCHIVE), ("sdist", I_ARCHIVE),
+    ("deb", I_PACKAGE), ("rpm", I_PACKAGE), ("pkg", I_PACKAGE), ("apk", I_PACKAGE), ("flatpak", I_PACKAGE),
+    ("snap", I_PACKAGE), ("nupkg", I_PACKAGE), ("msi", I_WIN), ("exe", I_WIN), ("dmg", I_APPLE),
+    ("app", I_APPLE), ("appimage", I_PACKAGE),
+    ("ttf", I_FONT), ("otf", I_FONT), ("ttc", I_FONT), ("woff", I_FONT), ("woff2", I_FONT),
+    ("eot", I_FONT), ("pfb", I_FONT),
+    ("ini", I_CONFIG), ("cfg", I_CONFIG), ("conf", I_CONFIG), ("properties", I_CONFIG),
+    ("lock", I_LOCK),
+    ("pem", I_KEY), ("crt", I_KEY), ("cer", I_KEY), ("der", I_KEY), ("p12", I_KEY),
+    ("pfx", I_KEY), ("key", I_KEY), ("pub", I_KEY), ("gpg", I_KEY), ("asc", I_KEY), ("sig", I_KEY),
+    ("torrent", I_TORRENT), ("desktop", I_APPLE), ("service", I_SERVICE), ("socket", I_SERVICE),
+    ("timer", I_SERVICE), ("diff", I_DIFF), ("patch", I_DIFF),
+    ("bak", I_BAK), ("tmp", I_BAK), ("swp", I_BAK), ("swo", I_BAK),
+]
+
+priv fn table_icon(table: [(str, Icon)], key: str) -> Option<Icon> {
+    for (name, icon) in table {
+        if key == name { return Option.Some(icon) }
+    }
+    Option.None
+}
+
+/// The last dotted segment of a lowercased name, or "" when it has no dot.
+priv fn extension(lower: str) -> str {
+    if !lower.contains(".") { return "" }
+    let parts: Vec<str> = lower.split(".")
+    parts[parts.len() - 1u64].clone()
+}
+
+pub fn icon_for(name: str, kind: Kind) -> Icon {
+    if kind is .LinkBroken { return I_BROKEN }
+    if kind is .LinkFile | .LinkDir { return I_LINK }
+    let lower: str = std.text.ascii_lower_str(name)
+    if kind is .Dir { return table_icon(DIR_TABLE, lower) ?? I_FOLDER }
+    if table_icon(NAME_TABLE, lower) is .Some(icon) { return icon }
+    let ext: str = extension(lower)
+    if ext == "" { return I_FILE }
+    table_icon(EXT_TABLE, ext) ?? I_FILE
+}

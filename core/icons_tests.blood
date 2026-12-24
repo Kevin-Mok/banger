@@ -1,0 +1,65 @@
+namespace rbcore
+
+/// Unicode private-use areas used by Nerd Fonts.
+priv fn test_pua(g: u32) -> bool {
+    (g >= 0xe000u32 && g <= 0xf8ffu32)
+        || (g >= 0xf0000u32 && g <= 0xffffdu32)
+        || (g >= 0x100000u32 && g <= 0x10fffdu32)
+}
+
+test "extension matches ignore case" {
+    assert icon_for("Photo.PNG", .File) == icon_for("photo.png", .File)
+    assert icon_for("Main.RS", .File) == icon_for("main.rs", .File)
+    assert icon_for("Dockerfile", .File) == icon_for("dockerfile", .File)
+    assert icon_for("Makefile", .File) == icon_for("MAKEFILE", .File)
+}
+
+test "exact name beats extension" {
+    assert icon_for("package.json", .File) == icon_for("package-lock.json", .File)
+    assert icon_for("package.json", .File) != icon_for("data.json", .File)
+    assert icon_for("Makefile", .File) != icon_for("notes.txt", .File)
+    assert icon_for(".gitignore", .File) != icon_for("ignore.txt", .File)
+}
+
+test "the last extension decides" {
+    assert icon_for("a.tar.gz", .File) == icon_for("a.zip", .File)
+    assert icon_for("a.tar.gz", .File) == icon_for("a.tar", .File)
+    assert icon_for("a.tar.gz", .File) != icon_for("a.gz.md", .File)
+}
+
+test "a name without extension is a plain file" {
+    assert icon_for("notes", .File) == icon_for("mystery", .File)
+    assert icon_for("notes", .File).glyph == 0xf15bu32
+    assert icon_for("notes", .File) != icon_for("notes.txt", .File)
+}
+
+test "links and broken links use link glyphs" {
+    assert icon_for("Documents", .LinkDir) == icon_for("anything", .LinkFile)
+    assert icon_for("Documents", .LinkDir).glyph == 0xf0c1u32
+    assert icon_for("gone", .LinkBroken) != icon_for("Documents", .LinkDir)
+    assert icon_for("gone", .LinkBroken) == icon_for("also-gone", .LinkBroken)
+}
+
+test "folders use folder glyphs by name and kind" {
+    assert icon_for("Downloads", .Dir) != icon_for("UnknownFolder", .Dir)
+    assert icon_for("Downloads", .Dir).glyph == 0xf019u32
+    assert icon_for(".git", .Dir).glyph == 0xe702u32
+    assert icon_for("UnknownFolder", .Dir) == icon_for("AnotherUnknown", .Dir)
+    assert icon_for("Downloads", .File) != icon_for("Downloads", .Dir)
+}
+
+test "tables meet the plan minimums" {
+    assert DIR_TABLE.len >= 15u64
+    assert NAME_TABLE.len >= 25u64
+    assert EXT_TABLE.len >= 90u64
+}
+
+test "every glyph is in a private-use area" {
+    assert test_pua(icon_for("notes", .File).glyph)
+    assert test_pua(icon_for("Documents", .Dir).glyph)
+    assert test_pua(icon_for("Documents", .LinkDir).glyph)
+    assert test_pua(icon_for("gone", .LinkBroken).glyph)
+    for pair in DIR_TABLE { assert test_pua(pair.1.glyph) }
+    for pair in NAME_TABLE { assert test_pua(pair.1.glyph) }
+    for pair in EXT_TABLE { assert test_pua(pair.1.glyph) }
+}

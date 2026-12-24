@@ -1,0 +1,17 @@
+/// Draws the terminal screen.
+namespace rb
+
+pub struct Chrome {
+    user: str = ""
+    host: str = ""
+    console: Option<rbcore.Console> = .None
+    hints: Vec<(str, str)> = []
+    message: str = ""
+    bad: bool = false
+    progress: Option<rbcore.Progress> = .None
+}
+
+pub fn draw(_b: rbcore.Browser, _p: rbcore.Preview, _c: Chrome, mut v: tui.View<Msg>) { v.text("") }
+
+/// Where the preview goes on a screen of this size, in cells.
+pub fn preview_area(_cols: u16, _rows: u16) -> ui.tokens.Area { ui.tokens.Area { x: 0, y: 0, w: 0, h: 0 } }

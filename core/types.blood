@@ -1,0 +1,120 @@
+/// The shared contract. Only the orchestrator edits this file.
+namespace rbcore
+
+@derive(Copy, Eq, Show)
+pub enum Kind { File, Dir, LinkFile, LinkDir, LinkBroken, Other }
+
+@derive(Copy, Eq, Show)
+pub enum SortKey { Natural, Basename, Size, Mtime, Ctime, Atime, Type, Extension, Random }
+
+@derive(Copy, Eq, Show)
+pub enum ViewMode { Columns, List, Grid }
+
+/// One key press. `code` and `mods` use the `KEY_*` and `MOD_*` values of Blood's `terminal` package.
+@derive(Copy, Eq, Hash, Show)
+pub struct Key { code: u32, mods: u8 = 0 }
+
+/// One row of a folder. `size` is bytes for a file and item count for a folder.
+@derive(Eq, Show)
+pub struct Entry {
+    name: str
+    kind: Kind
+    size: u64 = 0
+    mtime_ns: i64 = 0
+    ctime_ns: i64 = 0
+    mode: u16 = 0
+    hidden: bool = false
+}
+
+pub fn Entry.is_dir(e: Entry) -> bool { e.kind is .Dir | .LinkDir }
+
+@derive(Eq, Show)
+pub struct ListOptions {
+    sort: SortKey = .Natural
+    reverse: bool = false
+    dirs_first: bool = true
+    ignore_case: bool = true
+    show_hidden: bool = false
+    /// Names matching this pattern are hidden. Empty hides dotfiles only.
+    hidden_re: str = ""
+    /// Only names containing this text are listed. Empty lists all.
+    filter: str = ""
+}
+
+@derive(Eq, Show)
+pub struct Command { name: str, rest: str = "", count: Option<u64> = .None }
+
+/// A change to files on disk.
+@derive(Eq, Show)
+pub enum Op {
+    Paste { sources: Vec<str>, into: str, cut: bool, overwrite: bool, append: bool }
+    Link { sources: Vec<str>, into: str, hard: bool, relative: bool }
+    Rename { from: str, to: str }
+    Trash { paths: Vec<str> }
+    DeleteForever { paths: Vec<str> }
+    MakeDir { path: str }
+    Touch { path: str }
+    Chmod { paths: Vec<str>, clear: u16, set: u16 }
+}
+
+/// What the app must do after a command. `dispatch` returns these and touches nothing itself.
+@derive(Eq, Show)
+pub enum Effect {
+    Redraw
+    Quit { all: bool }
+    Load { path: str }
+    Open { paths: Vec<str>, app: str }
+    Shell { line: str, flags: str }
+    Console { text: str, cursor: Option<u64> }
+    Pager { title: str, text: str }
+    Run { op: Op }
+    Notify { text: str, bad: bool }
+    Source { path: str }
+    Pick { dirs_only: bool }
+    BulkRename { paths: Vec<str> }
+    SetSetting { name: str, value: str }
+}
+
+/// Styled text. `fg` 0 is the default colour; otherwise it is `0x01RRGGBB`.
+@derive(Eq, Show)
+pub struct Span { text: str, fg: u32 = 0, bold: bool = false, italic: bool = false }
+
+@derive(Eq, Show)
+pub enum Preview {
+    Empty
+    Message { text: str }
+    Text { lines: Vec<Vec<Span>>, truncated: bool }
+    Image { png: str, width: u32, height: u32 }
+    Dir { entries: Vec<Entry> }
+}
+
+/// One loaded folder and where its cursor is.
+@derive(Eq, Show)
+pub struct Column {
+    path: str
+    entries: Vec<Entry> = []
+    cursor: u64 = 0
+    top: u64 = 0
+    loaded: bool = false
+    error: str = ""
+}
+
+@derive(Eq, Show)
+pub struct Tab { path: str, back: Vec<str> = [], forward: Vec<str> = [] }
+
+/// Everything the user can see or change. Paths are absolute.
+pub struct Browser {
+    tabs: Vec<Tab>
+    tab: u64 = 0
+    closed: Vec<str> = []
+    columns: Map<str, Column>
+    marked: Set<str>
+    tagged: Map<str, str>
+    buffer: Vec<str> = []
+    cut: bool = false
+    visual: Option<u64> = .None
+    search: str = ""
+    options: ListOptions
+    view: ViewMode = .Columns
+    linemode: str = "devicons"
+}

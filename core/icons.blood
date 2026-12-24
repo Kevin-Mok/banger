@@ -1,0 +1,8 @@
+/// Nerd Fonts icons for folders and file types.
+namespace rbcore
+
+/// `color` is `0x01RRGGBB`.
+@derive(Copy, Eq, Show)
+pub struct Icon { glyph: u32, color: u32 }
+
+pub fn icon_for(_name: str, _kind: Kind) -> Icon { Icon { glyph: 0, color: 0 } }

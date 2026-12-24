@@ -1,0 +1,14 @@
+/// Image textures for the window. At most 256 MiB.
+namespace rbgui
+
+pub struct ImagePool { priv stub: u8 = 0 }
+
+pub fn ImagePool.new() -> ImagePool { ImagePool {} }
+
+/// Asks for these images, most wanted first. Replaces the previous list.
+pub fn ImagePool.want(mut _p: ImagePool, _paths: [str], _edge: u32) {}
+
+pub fn ImagePool.get(_p: ImagePool, _path: str) -> Option<ui.ImageId> { .None }
+
+/// Uploads up to `budget` decoded images.
+pub fn ImagePool.pump(mut _p: ImagePool, mut w: ui.Window, _budget: u64) needs { ui.WindowHost } { w.release_image(ui.ImageId.none()) }

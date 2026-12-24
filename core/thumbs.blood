@@ -1,0 +1,18 @@
+/// The freedesktop thumbnail cache, shared with other file managers.
+namespace rbcore
+
+@derive(Eq, Show)
+pub enum ThumbError { Unsupported, Empty, Broken { why: str }, TimedOut, Io { why: str } }
+
+pub fn md5_hex(_bytes: [u8]) -> str { "" }
+
+/// Where the thumbnail of `abs` belongs. `edge` is 256, 512 or 1024.
+pub fn thumb_path(_cache: str, _abs: str, _edge: u32) -> str { "" }
+
+/// The thumbnail path, if one exists and still matches the file's date.
+pub fn thumb_ready(_cache: str, _abs: str, _edge: u32) -> Option<str> needs { std.sys.Fs } { .None }
+
+pub fn make_thumb(_cache: str, _abs: str, _edge: u32) -> str needs { std.sys.Fs, std.sys.Process } fails { ThumbError } { fail .Unsupported }
+
+/// The EXIF orientation, 1 to 8. 1 when there is none.
+pub fn exif_orientation(_jpeg: [u8]) -> u8 { 0 }

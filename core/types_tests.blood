@@ -1,0 +1,7 @@
+namespace rbcore
+
+test "a folder entry is a folder" { assert Entry { name: "a", kind: .Dir }.is_dir() }
+
+test "tests can reach the real file system" {
+    provide { std.sys.Host } { assert std.sys.Fs.exists("/")? }
+}

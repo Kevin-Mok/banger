@@ -1,0 +1,16 @@
+/// Bookmarks and drives.
+namespace rbcore
+
+/// `free` is bytes, for drives only.
+@derive(Eq, Show)
+pub struct Place { label: str, path: str, group: str, free: Option<u64> = .None }
+
+pub fn load_places(_home: str) -> Vec<Place> needs { std.sys.Fs, std.sys.Process } { [] }
+
+/// Ranger's bookmarks: one key, one folder.
+pub fn load_marks(_home: str) -> Map<str, str> needs { std.sys.Fs } { Map.new() }
+
+/// Sets or, with `None`, removes one bookmark.
+pub fn save_mark(home: str, _key: str, _path: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.exists(home)?
+}

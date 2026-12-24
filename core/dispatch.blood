@@ -1,0 +1,4 @@
+/// Runs ranger commands. Changes `Browser` and returns effects; never touches the disk.
+namespace rbcore
+
+pub fn dispatch(mut _b: Browser, _c: Command, _m: Macros) -> Vec<Effect> { [] }

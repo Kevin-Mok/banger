@@ -1,0 +1,24 @@
+/// Key chords, counts and prefixes.
+namespace rbcore
+
+@derive(Eq, Show)
+pub enum Step { Pending, Miss, Run { command: str, count: Option<u64>, any: Option<Key> } }
+
+/// Keys typed so far that have not finished a binding.
+@derive(Eq, Show)
+pub struct KeyBuffer { keys: Vec<Key> = [], count: Option<u64> = .None }
+
+pub struct KeyMap { priv stub: u8 = 0 }
+
+pub fn parse_chord(_text: str) -> Vec<Key> fails { std.Malformed } { [] }
+
+pub fn KeyMap.new() -> KeyMap { KeyMap {} }
+
+pub fn KeyMap.bind(mut _m: KeyMap, _keys: [Key], move _command: str) {}
+
+pub fn KeyMap.unbind(mut _m: KeyMap, _keys: [Key]) {}
+
+pub fn KeyMap.feed(_m: KeyMap, mut _b: KeyBuffer, _k: Key) -> Step { .Miss }
+
+/// What can follow the keys typed so far: the next key, then the command it leads to.
+pub fn KeyMap.hints(_m: KeyMap, _b: KeyBuffer) -> Vec<(str, str)> { [] }

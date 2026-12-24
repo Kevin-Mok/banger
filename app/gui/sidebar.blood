@@ -1,0 +1,4 @@
+/// Favorites and drives.
+namespace rbgui
+
+pub fn sidebar(_places: Vec<rbcore.Place>, _here: str, mut v: ui.View<Msg>) { v.label("") }

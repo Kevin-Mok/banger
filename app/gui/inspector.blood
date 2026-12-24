@@ -1,0 +1,4 @@
+/// The preview and details on the right.
+namespace rbgui
+
+pub fn inspector(_e: Option<rbcore.Entry>, _p: rbcore.Preview, _image: Option<ui.ImageId>, mut v: ui.View<Msg>) { v.label("") }

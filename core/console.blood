@@ -1,0 +1,16 @@
+/// The `:` command line.
+namespace rbcore
+
+/// `cursor` is a byte offset on a character boundary.
+@derive(Eq, Show)
+pub struct Console { text: str = "", cursor: u64 = 0, history: Vec<str> = [], at: Option<u64> = .None }
+
+@derive(Eq, Show)
+pub enum ConsoleResult { None, Close, Execute { line: str } }
+
+/// Runs one editing command, such as `delete_word` or `history_move -1`.
+pub fn Console.apply(mut _c: Console, _command: str) -> ConsoleResult { .None }
+
+pub fn Console.insert(mut _c: Console, _text: str) {}
+
+pub fn complete(_line: str, _entries: Vec<Entry>, _settings: Vec<str>) -> Vec<str> { [] }

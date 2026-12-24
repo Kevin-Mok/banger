@@ -1,0 +1,22 @@
+/// Kitty graphics protocol. Kitty reads PNG files itself, so nothing is decoded here.
+namespace rb
+
+/// The images Kitty holds, oldest first. At most 5.
+pub struct ImageRing { priv stub: u8 = 0 }
+
+pub fn ImageRing.new() -> ImageRing { ImageRing {} }
+
+/// The image number for `png`, sending the file to Kitty first if it is not loaded.
+pub fn ImageRing.ensure(mut _r: ImageRing, mut _out: std.bytes.Bytes, _png: str) -> u32 { 0 }
+
+pub fn send(mut _out: std.bytes.Bytes, _id: u32, _png: str) {}
+
+/// `col` and `row` start at 0.
+pub fn show(mut _out: std.bytes.Bytes, _id: u32, _col: u16, _row: u16, _cols: u16, _rows: u16) {}
+
+pub fn hide(mut _out: std.bytes.Bytes, _id: u32) {}
+
+pub fn free(mut _out: std.bytes.Bytes, _id: u32) {}
+
+/// The size in cells that shows the whole image without enlarging it.
+pub fn fit(_w: u32, _h: u32, _cols: u16, _rows: u16, _cell_w: u16, _cell_h: u16) -> (u16, u16) { (0, 0) }

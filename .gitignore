@@ -1,5 +1,5 @@
-.ref/
-.worktrees/
+.ref
+.worktrees
 .blood/
 /rb
 /rb-gui

@@ -1,0 +1,14 @@
+/// Lists and sorts folders.
+namespace rbcore
+
+pub fn list_dir(path: str, _o: ListOptions) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.exists(path)?
+    []
+}
+
+pub fn sort_entries(mut _es: Vec<Entry>, _o: ListOptions) {}
+
+pub fn count_items(_path: str) -> Option<u64> needs { std.sys.Fs } { .None }
+
+/// Three significant digits, base 1024: `131 B`, `47.7 K`, `1.81 M`.
+pub fn human_size(_bytes: u64) -> str { "" }

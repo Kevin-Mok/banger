@@ -1,0 +1,7 @@
+/// Photo grid with folder mosaics.
+namespace rbgui
+
+pub fn grid(_b: rbcore.Browser, _pool: ImagePool, _tile: f32, mut v: ui.View<Msg>) { v.label("") }
+
+/// Where `n` photos go in a folder tile. At most 5 are placed.
+pub fn mosaic(_n: u64, _w: f32, _h: f32) -> Vec<ui.Rect> { [] }

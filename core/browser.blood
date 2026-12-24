@@ -1,0 +1,50 @@
+/// Movement, marks, tabs and history.
+namespace rbcore
+
+pub fn Browser.new(path: str, move o: ListOptions) -> Browser {
+    Browser { tabs: [Tab { path: path.clone() }], columns: Map.new(), marked: Set.new(), tagged: Map.new(), options: move o }
+}
+
+/// The open folder.
+pub fn Browser.here(b: Browser) -> str { b.tabs[b.tab].path.clone() }
+
+pub fn Browser.selected(_b: Browser) -> Option<Entry> { .None }
+
+/// Marked paths, or the path under the cursor when nothing is marked.
+pub fn Browser.selection(_b: Browser) -> Vec<str> { [] }
+
+/// `page` is the number of visible rows, which sets the scroll margin.
+pub fn Browser.move_by(mut _b: Browser, _delta: i64, _page: u64) {}
+
+/// Negative counts from the end, so `-1` is the last row.
+pub fn Browser.move_to(mut _b: Browser, _index: i64) {}
+
+/// Opens the folder under the cursor and returns its path. `None` when it is not a folder.
+pub fn Browser.enter(mut _b: Browser) -> Option<str> { .None }
+
+pub fn Browser.leave(mut _b: Browser) {}
+
+pub fn Browser.go(mut _b: Browser, _path: str) {}
+
+pub fn Browser.history(mut _b: Browser, _delta: i64) {}
+
+pub fn Browser.parent_step(mut _b: Browser, _delta: i64) {}
+
+pub fn Browser.toggle_mark(mut _b: Browser, _all: bool) {}
+
+pub fn Browser.clear_marks(mut _b: Browser) {}
+
+pub fn Browser.visual(mut _b: Browser, _reverse: bool) {}
+
+pub fn Browser.tab_open(mut _b: Browser, _path: str) {}
+
+pub fn Browser.tab_close(mut _b: Browser) {}
+
+pub fn Browser.tab_step(mut _b: Browser, _delta: i64) {}
+
+pub fn Browser.tab_restore(mut _b: Browser) {}
+
+pub fn Browser.find_next(mut _b: Browser, _text: str, _forward: bool) -> bool { false }
+
+/// Stores a loaded folder. The cursor stays on the same name, or the nearest row if it is gone.
+pub fn Browser.put_column(mut _b: Browser, move _c: Column) {}

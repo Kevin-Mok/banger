@@ -1,0 +1,15 @@
+/// Highlighted code, JSON and Markdown.
+namespace rbcore
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Bjq, Bmd, Bbat, Bat, Plain }
+
+pub fn text_preview(path: str, _cols: u16, _rows: u16) -> Preview needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.exists(path)?
+    .Empty
+}
+
+/// Splits coloured terminal output into styled lines. Every other escape code is removed.
+pub fn parse_sgr(_bytes: [u8]) -> Vec<Vec<Span>> { [] }
+
+pub fn pick_tool(_name: str, _size: u64) -> Tool { .Plain }

@@ -1,0 +1,23 @@
+/// Reads ranger's `rc.conf` and every file it sources.
+namespace rbcore
+
+@derive(Copy, Eq, Show)
+pub enum Context { Browser, Console, Pager, Taskview }
+
+/// One key binding, in file order. An empty `command` removes the binding.
+@derive(Eq, Show)
+pub struct Bind { context: Context, chord: str, command: str }
+
+@derive(Eq)
+pub struct Config {
+    settings: Map<str, str>
+    aliases: Map<str, str>
+    binds: Vec<Bind>
+    /// Lines that cannot run here, as `file:line: text`.
+    unsupported: Vec<str>
+}
+
+pub fn load_config(path: str, _home: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.exists(path)?
+    Config { settings: Map.new(), aliases: Map.new(), binds: [], unsupported: [] }
+}

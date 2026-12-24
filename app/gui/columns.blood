@@ -1,0 +1,6 @@
+/// Folder columns, and the list with Name, Size and Modified.
+namespace rbgui
+
+pub fn columns(_b: rbcore.Browser, mut v: ui.View<Msg>) { v.label("") }
+
+pub fn list(_b: rbcore.Browser, mut v: ui.View<Msg>) { v.label("") }

@@ -152,7 +152,7 @@ Packages: `core/` (`rbcore`), `app/tui/` (`rb`), `app/gui/` (`rbgui`). `rb` neve
 1. `git init`, copy this plan and the prompt below into `plans/` and `prompts/`, commit `docs(plan): add ranger-blood`. Later commits stay local. **Ask user** before creating a remote or pushing.
 2. **Ask user** to run `! sudo apt install clang-19 lld-19`. If declined, `conda create -y -p ~/.local/share/blood-clang -c conda-forge clang lld` builds the core and TUI. That recipe made today's `/tmp` compiler. The GUI cards then wait.
 3. **Ask user**, then run Blood's `tools/install/install.sh` for 0.0.22 (installs in `~/.blood`, checks SHA-256).
-4. Download `wgpu-native` v29.0.1.1 to `~/.local/share/wgpu-native`, check its published digest, write `scripts/wgpu-cc` from Blood's `pkg/ui/README.md`.
+4. Download `wgpu-native` v29.0.1.1 to `~/.local/share/wgpu-native`, check its published digest, write `scripts/cc` from Blood's `pkg/ui/README.md`.
 5. Clone Blood at tag `v0.0.22` to the git-ignored `.ref/blood`, so workers can read real APIs. Build `bmd` from it into `~/.local/bin`.
 6. Write the workspace, types, stubs, `LICENSE` (MIT), `.gitignore`, `tests/fixtures/` (all generated) and `scripts/check`.
 7. Write `docs/ranger-behavior.md` from `man ranger` and black-box runs in a temp folder: paste conflict names, delete prompts, key override order, half-page moves, `[` and `]`, console history.

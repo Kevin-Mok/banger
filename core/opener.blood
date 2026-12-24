@@ -1,0 +1,18 @@
+/// Chooses the program that opens a file, from `rifle.conf`.
+namespace rbcore
+
+@derive(Eq, Show)
+pub struct Condition { negate: bool, name: str, arg: str }
+
+@derive(Eq, Show)
+pub struct Rule { conditions: Vec<Condition>, command: str }
+
+pub struct OpenContext { has: Set<str>, x11: bool, terminal: bool }
+
+/// `command` runs under `sh -c` with the file names as its arguments.
+@derive(Eq, Show)
+pub struct Choice { command: str, label: str = "", flags: str = "" }
+
+pub fn parse_rifle(_text: str) -> Vec<Rule> { [] }
+
+pub fn choose(_rules: Vec<Rule>, _path: str, _mime: str, _c: OpenContext) -> Vec<Choice> { [] }

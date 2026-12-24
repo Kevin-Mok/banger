@@ -1,0 +1,13 @@
+/// `rb`: the terminal file manager.
+Package {
+    name: "rb"
+    version: "0.1.0"
+    entry: "rb.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "rbcore" }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

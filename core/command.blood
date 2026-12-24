@@ -1,0 +1,19 @@
+/// Command lines and `%` macros.
+namespace rbcore
+
+@derive(Eq, Show)
+pub struct Macros {
+    file: str = ""
+    dir: str = ""
+    selection: Vec<str> = []
+    buffer: Vec<str> = []
+    tagged: Vec<str> = []
+    confdir: str = ""
+    any: str = ""
+}
+
+/// Splits `chain a; b` and replaces aliases.
+pub fn parse_commands(_line: str, _aliases: Map<str, str>) -> Vec<Command> { [] }
+
+/// Replaces `%f`, `%s` and the other macros. With `quote`, paths are single-quoted for `sh`.
+pub fn expand_macros(_line: str, _m: Macros, _quote: bool) -> str fails { std.NotFound } { "" }

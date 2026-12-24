@@ -14,9 +14,8 @@ fn margin_for(page: u64) -> u64 {
     if half < 8 { half } else { 8 }
 }
 
-/// The scroll top after the cursor moved. `page` 0 means the height is unknown, so the top only
-/// moves up to the cursor.
 /// The scroll top for a view of `page` rows. Keeps the cursor inside the margin and the top inside the list.
+/// `page` 0 means the height is unknown, so the top only moves up to the cursor.
 pub fn scroll_top(cursor: u64, top: u64, len: u64, page: u64) -> u64 {
     if len == 0 { return 0 }
     if page == 0 {
@@ -494,7 +493,23 @@ pub fn Browser.find_next(mut b: Browser, text: str, forward: bool) -> bool {
     false
 }
 
+/// The row of `c` that leads to the open folder, or to the folder just left. For a first load.
+fn Browser.first_row(b: Browser, c: Column) -> Option<u64> {
+    let t = b.tab
+    let n = b.tabs[t].back.len()
+    let from: Vec<str> = [b.here()]
+    if n > 0 { from.push(b.tabs[t].back[n - 1].clone()) }
+    for path in from {
+        for i in 0..c.entries.len() {
+            let row = std.path.join(c.path, c.entries[i].name.clone())
+            if path == row || path.starts_with("$row/") { return .Some(i) }
+        }
+    }
+    .None
+}
+
 /// Stores a loaded folder. The cursor stays on the same name, or the nearest row if it is gone.
+/// A live visual range keeps its first file; if that file is gone, visual mode ends without marking.
 pub fn Browser.put_column(mut b: Browser, move c: Column) {
     let key = c.path.clone()
     let n = c.entries.len()
@@ -512,6 +527,14 @@ pub fn Browser.put_column(mut b: Browser, move c: Column) {
     }
     match b.columns.remove(key.clone()) {
         .Some(old) => {
+            if key == b.here() {
+                match b.visual {
+                    .Some(a) => {
+                        b.visual = if a < old.entries.len() { index_of_name(c.entries.view_of(), old.entries[a].name) } else { .None }
+                    }
+                    .None => {}
+                }
+            }
             top = if n == 0 { 0 } else if old.top >= n { n - 1 } else { old.top }
             if old.cursor < old.entries.len() {
                 let name = old.entries[old.cursor].name.clone()
@@ -521,7 +544,12 @@ pub fn Browser.put_column(mut b: Browser, move c: Column) {
                 }
             }
         }
-        .None => {}
+        .None => {
+            match b.first_row(c) {
+                .Some(i) => cursor = i,
+                .None => {}
+            }
+        }
     }
     let col = Column { cursor: cursor, top: top, ..c }
     b.columns.insert(key, col)

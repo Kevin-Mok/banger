@@ -466,3 +466,31 @@ test "find_next ignores case only when the text is lowercase" {
     assert !b.find_next("Notes", true)
     assert tb_cursor(b, "/t") == 2
 }
+
+test "a reload during visual mode keeps the range on the same files" {
+    let b = tb_browser("/t")
+    b.put_column(tb_named("/t", ["b", "c", "d"], [false, false, false], 0))
+    b.visual(false)
+    b.move_by(1, 20)
+    b.put_column(tb_named("/t", ["a", "b", "c", "d"], [false, false, false, false], 0))
+    assert b.selection() == ["/t/b", "/t/c"]
+}
+
+test "visual mode ends when its first file is gone" {
+    let b = tb_browser("/t")
+    b.put_column(tb_named("/t", ["a", "b", "c"], [false, false, false], 0))
+    b.visual(false)
+    b.move_by(2, 20)
+    b.put_column(tb_named("/t", ["b", "c"], [false, false], 0))
+    assert b.visual.is_none()
+    assert b.selection() == ["/t/c"]
+}
+
+test "a parent that loads late has its cursor on the open folder" {
+    let b = tb_browser("/t/sub/deep")
+    b.put_column(tb_named("/t", ["aa", "su", "sub"], [true, true, true], 0))
+    assert tb_cursor(b, "/t") == 2
+    b.leave()
+    b.put_column(tb_named("/t/sub", ["aa", "deep"], [true, true], 0))
+    assert tb_cursor(b, "/t/sub") == 1
+}

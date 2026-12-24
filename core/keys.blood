@@ -1,6 +1,17 @@
 /// Key chords, counts and prefixes.
 namespace rbcore
 
+/// `Key.code` values no host can send. They only appear in configuration chords:
+/// `<any>` captures the key pressed in its place, and `<allow_quantifiers>` is the
+/// ranger marker that turns a leading count into plain text (`cmap <allow_quantifiers> false`).
+priv const KEY_ANY: u32 = 4294967041u32
+priv const KEY_ALLOW_QUANTIFIERS: u32 = 4294967040u32
+
+priv const MOD_SHIFT: u8 = 1u8
+priv const MOD_ALT: u8 = 2u8
+priv const MOD_CTRL: u8 = 4u8
+priv const MOD_SUPER: u8 = 8u8
+
 @derive(Eq, Show)
 pub enum Step { Pending, Miss, Run { command: str, count: Option<u64>, any: Option<Key> } }
 
@@ -8,17 +19,373 @@ pub enum Step { Pending, Miss, Run { command: str, count: Option<u64>, any: Opti
 @derive(Eq, Show)
 pub struct KeyBuffer { keys: Vec<Key> = [], count: Option<u64> = .None }
 
-pub struct KeyMap { priv stub: u8 = 0 }
+priv struct Binding { keys: Vec<Key>, command: str }
 
-pub fn parse_chord(_text: str) -> Vec<Key> fails { std.Malformed } { [] }
+/// One binding table for one context. `bind` keeps the last binding on a chord and
+/// replaces any chord that is a prefix of it, or an extension of it.
+pub struct KeyMap {
+    priv bindings: Vec<Binding> = [],
+    /// Set by a `<allow_quantifiers>`-only binding: digits are then typed, not counted.
+    priv no_quantifiers: bool = false,
+}
+
+priv fn key(code: u32, mods: u8) -> Key { Key { code: code, mods: mods } }
+
+/// Parses a chord such as `<C-f>`, `<S-TAB>`, `<F1>`, `X<any>` or `fcf`.
+pub fn parse_chord(text: str) -> Vec<Key> fails { std.Malformed } {
+    if text.is_empty() { fail std.Malformed { at: 0u64 } }
+    let out: Vec<Key> = Vec.new<Key>()
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        if text.byte(i) == 60u8 {
+            let close: u64 = std.text.find_byte_in(text, i + 1u64, n, 62u8)
+            if close >= n { fail std.Malformed { at: i } }
+            let name: str = text[(i + 1u64)..close]
+            out.push(parse_key_name(name)?)
+            i = close + 1u64
+        } else {
+            let d: std.text.Decoded = std.text.decode_char(text, i)
+            let c: u32 = d.c
+            out.push(key(c, 0u8))
+            i = i + d.len
+        }
+    }
+    out
+}
+
+priv fn parse_key_name(name: str) -> Key fails { std.Malformed } {
+    let lower: str = std.text.ascii_lower_str(name)
+    if lower.is_empty() { fail std.Malformed { at: 0u64 } }
+    // A hyphen is a plain key, not a modifier separator.
+    if lower == "-" { return key(45u32, 0u8) }
+    let parts: Vec<str> = lower.split("-")
+    let mods: u8 = 0u8
+    let i: u64 = 0u64
+    while i < parts.len() {
+        let p: str = parts[i].clone()
+        if p.is_empty() { fail std.Malformed { at: i } }
+        if i + 1u64 < parts.len() {
+            if p == "c" || p == "ctrl" {
+                mods = mods | MOD_CTRL
+            } else if p == "a" || p == "alt" || p == "meta" {
+                mods = mods | MOD_ALT
+            } else if p == "s" || p == "shift" {
+                mods = mods | MOD_SHIFT
+            } else if p == "super" || p == "cmd" || p == "win" {
+                mods = mods | MOD_SUPER
+            } else {
+                fail std.Malformed { at: i }
+            }
+        } else {
+            return key(parse_key_code(p)?, mods)
+        }
+        i += 1u64
+    }
+    fail std.Malformed { at: 0u64 }
+}
+
+priv fn parse_key_code(p: str) -> u32 fails { std.Malformed } {
+    match p {
+        "any" => KEY_ANY,
+        "allow_quantifiers" => KEY_ALLOW_QUANTIFIERS,
+        "space" => 32u32,
+        "tab" => 9u32,
+        "enter" | "cr" | "return" => 13u32,
+        "esc" | "escape" => 27u32,
+        "backspace" | "backspace2" => 127u32,
+        "insert" => 57348u32,
+        "delete" | "del" => 57349u32,
+        "left" => 57350u32,
+        "right" => 57351u32,
+        "up" => 57352u32,
+        "down" => 57353u32,
+        "pageup" | "pgup" => 57354u32,
+        "pagedown" | "pgdn" => 57355u32,
+        "home" => 57356u32,
+        "end" => 57357u32,
+        _ => parse_other_key(p)?,
+    }
+}
+
+priv fn parse_other_key(p: str) -> u32 fails { std.Malformed } {
+    if p.len() >= 2u64 && p.byte(0u64) == 102u8 {
+        let num: str = p[1u64..p.len()]
+        let n: Option<u64> = try { Option.Some(std.num.parse_u64(num)?) } catch {
+            std.Malformed { .. } => Option.None,
+            std.Overflow {} => Option.None,
+        }
+        if n is .Some(v) {
+            if v >= 1u64 && v <= 35u64 { return 57364u32 + v.to_u32() - 1u32 }
+        }
+        fail std.Malformed { at: 0u64 }
+    }
+    if p.len() == 1u64 { return p.byte(0u64).to_u32() }
+    let d: std.text.Decoded = std.text.decode_char(p, 0u64)
+    if d.len == p.len() {
+        let c: u32 = d.c
+        return c
+    }
+    fail std.Malformed { at: 0u64 }
+}
 
 pub fn KeyMap.new() -> KeyMap { KeyMap {} }
 
-pub fn KeyMap.bind(mut _m: KeyMap, _keys: [Key], move _command: str) {}
+pub fn KeyMap.bind(mut m: KeyMap, keys: [Key], move command: str) {
+    let start: u64 = if keys.len() > 0u64 && keys[0].code == KEY_ALLOW_QUANTIFIERS { 1u64 } else { 0u64 }
+    if start == 1u64 && keys.len() == 1u64 {
+        m.no_quantifiers = true
+        return
+    }
+    let ks: Vec<Key> = Vec.new<Key>()
+    let i: u64 = start
+    while i < keys.len() {
+        ks.push(keys[i])
+        i += 1u64
+    }
+    // The last bind wins both ways: drop the chord itself and every chord it
+    // shadows as a prefix or as an extension.
+    let j: u64 = m.bindings.len()
+    while j > 0u64 {
+        j -= 1u64
+        if chords_overlap(m.bindings[j].keys.view_of(), ks.view_of()) {
+            let _ = m.bindings.try_remove(j)
+        }
+    }
+    m.bindings.push(Binding { keys: ks, command: command })
+}
 
-pub fn KeyMap.unbind(mut _m: KeyMap, _keys: [Key]) {}
+pub fn KeyMap.unbind(mut m: KeyMap, keys: [Key]) {
+    if keys.len() == 1u64 && keys[0].code == KEY_ALLOW_QUANTIFIERS {
+        m.no_quantifiers = false
+        return
+    }
+    let ks: Vec<Key> = Vec.new<Key>()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        ks.push(keys[i])
+        i += 1u64
+    }
+    let j: u64 = m.bindings.len()
+    while j > 0u64 {
+        j -= 1u64
+        if same_chord(m.bindings[j].keys.view_of(), ks.view_of()) {
+            let _ = m.bindings.try_remove(j)
+        }
+    }
+}
 
-pub fn KeyMap.feed(_m: KeyMap, mut _b: KeyBuffer, _k: Key) -> Step { .Miss }
+pub fn KeyMap.feed(m: KeyMap, mut b: KeyBuffer, k: Key) -> Step {
+    // A count is only typed while nothing is pending, and only when the digit is
+    // not itself the start of a binding.
+    if !m.no_quantifiers && is_plain_digit(k) && b.keys.is_empty() && !starts_with_key(m, k) {
+        let d: u64 = (k.code - 48u32).to_u64()
+        let prev: u64 = b.count ?? 0u64
+        b.count = Option.Some(prev * 10u64 + d)
+        return Step.Pending
+    }
+    let cand: Vec<Key> = b.keys.clone()
+    cand.push(k)
+    let got: [Key] = cand.view_of()
+    let n: u64 = m.bindings.len()
+
+    // An exact chord beats every pattern containing `<any>`.
+    let i: u64 = 0u64
+    while i < n {
+        let keys: [Key] = m.bindings[i].keys.view_of()
+        if keys.len() == got.len() && !has_any(keys) && pattern_matches(keys, got) {
+            let command: str = m.bindings[i].command.clone()
+            return take_run(mut b, command, Option.None)
+        }
+        i += 1u64
+    }
+
+    let i: u64 = 0u64
+    while i < n {
+        let keys: [Key] = m.bindings[i].keys.view_of()
+        if keys.len() == got.len() && has_any(keys) && pattern_matches(keys, got) {
+            let command: str = m.bindings[i].command.clone()
+            let any: Option<Key> = first_any(keys, got)
+            return take_run(mut b, command, any)
+        }
+        i += 1u64
+    }
+
+    let j: u64 = 0u64
+    while j < n {
+        if pattern_extends(m.bindings[j].keys.view_of(), got) {
+            b.keys.push(k)
+            return Step.Pending
+        }
+        j += 1u64
+    }
+    take_miss(mut b)
+}
 
 /// What can follow the keys typed so far: the next key, then the command it leads to.
-pub fn KeyMap.hints(_m: KeyMap, _b: KeyBuffer) -> Vec<(str, str)> { [] }
+pub fn KeyMap.hints(m: KeyMap, b: KeyBuffer) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new<(str, str)>()
+    if b.keys.is_empty() { return out }
+    let got: [Key] = b.keys.view_of()
+    let i: u64 = 0u64
+    while i < m.bindings.len() {
+        let keys: [Key] = m.bindings[i].keys.view_of()
+        if pattern_extends(keys, got) {
+            let label: str = key_text(keys[got.len()])
+            if !label_seen(out, label) {
+                out.push((label, m.bindings[i].command.clone()))
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn take_run(mut b: KeyBuffer, move command: str, any: Option<Key>) -> Step {
+    let count: Option<u64> = b.count
+    b.keys.clear()
+    b.count = Option.None
+    Step.Run { command: command, count: count, any: any }
+}
+
+priv fn take_miss(mut b: KeyBuffer) -> Step {
+    b.keys.clear()
+    b.count = Option.None
+    Step.Miss
+}
+
+priv fn is_plain_digit(k: Key) -> bool {
+    k.mods == 0u8 && k.code >= 48u32 && k.code <= 57u32
+}
+
+priv fn same_chord(a: [Key], b: [Key]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// True when `prefix` starts `full`. `<any>` compares literally here: it is a
+/// structural marker, not a wildcard, when deciding which binds shadow each other.
+priv fn has_prefix(prefix: [Key], full: [Key]) -> bool {
+    if prefix.len() > full.len() { return false }
+    let i: u64 = 0u64
+    while i < prefix.len() {
+        if prefix[i] != full[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn chords_overlap(a: [Key], b: [Key]) -> bool {
+    has_prefix(a, b) || has_prefix(b, a)
+}
+
+priv fn has_any(keys: [Key]) -> bool {
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if keys[i].code == KEY_ANY { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// True when `pattern` and `got` have one length and every position is equal or a
+/// pattern `<any>`.
+priv fn pattern_matches(pattern: [Key], got: [Key]) -> bool {
+    if pattern.len() != got.len() { return false }
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        if pattern[i].code != KEY_ANY && pattern[i] != got[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// The key typed in the first `<any>` position. The lengths are known equal there.
+priv fn first_any(pattern: [Key], got: [Key]) -> Option<Key> {
+    let i: u64 = 0u64
+    while i < pattern.len() {
+        if pattern[i].code == KEY_ANY { return Option.Some(got[i]) }
+        i += 1u64
+    }
+    Option.None
+}
+
+/// True when `pattern` is longer than `got` and every typed key still matches.
+priv fn pattern_extends(pattern: [Key], got: [Key]) -> bool {
+    if pattern.len() <= got.len() { return false }
+    let i: u64 = 0u64
+    while i < got.len() {
+        if pattern[i].code != KEY_ANY && pattern[i] != got[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn starts_with_key(m: KeyMap, k: Key) -> bool {
+    let i: u64 = 0u64
+    while i < m.bindings.len() {
+        let keys: [Key] = m.bindings[i].keys.view_of()
+        if keys.len() > 0u64 && (keys[0] == k || keys[0].code == KEY_ANY) { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn label_seen(out: Vec<(str, str)>, label: str) -> bool {
+    for pair in out {
+        if pair.0 == label { return true }
+    }
+    false
+}
+
+priv fn key_text(k: Key) -> str {
+    if k.code == KEY_ANY { return "<any>" }
+    if k.code == KEY_ALLOW_QUANTIFIERS { return "<allow_quantifiers>" }
+    let s: str = std.text.with_capacity(16u64)
+    if (k.mods & MOD_CTRL) != 0u8 { s.push("C-") }
+    if (k.mods & MOD_ALT) != 0u8 { s.push("A-") }
+    if (k.mods & MOD_SHIFT) != 0u8 { s.push("S-") }
+    if (k.mods & MOD_SUPER) != 0u8 { s.push("SUPER-") }
+    s.push(base_text(k.code))
+    s
+}
+
+priv fn base_text(code: u32) -> str {
+    match code {
+        9u32 => "<TAB>",
+        13u32 => "<ENTER>",
+        27u32 => "<ESC>",
+        32u32 => "<Space>",
+        127u32 => "<BACKSPACE>",
+        57348u32 => "<INSERT>",
+        57349u32 => "<DELETE>",
+        57350u32 => "<LEFT>",
+        57351u32 => "<RIGHT>",
+        57352u32 => "<UP>",
+        57353u32 => "<DOWN>",
+        57354u32 => "<PAGEUP>",
+        57355u32 => "<PAGEDOWN>",
+        57356u32 => "<HOME>",
+        57357u32 => "<END>",
+        _ => other_text(code),
+    }
+}
+
+priv fn other_text(code: u32) -> str {
+    if code >= 57364u32 && code <= 57398u32 {
+        let n: u64 = (code - 57364u32).to_u64() + 1u64
+        let s: str = std.text.with_capacity(8u64)
+        s.push("<F")
+        std.text.push_u64(mut s, n)
+        s.push(">")
+        return s
+    }
+    if code >= 32u32 && code < 55296u32 { return std.text.from_scalar(code) }
+    if code > 57343u32 && code < 1114112u32 { return std.text.from_scalar(code) }
+    "<key>"
+}

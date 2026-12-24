@@ -1,0 +1,206 @@
+namespace rbcore
+
+// Chords, counts and prefixes. Signatures live in `core/keys.blood`.
+
+priv fn chord(text: str) -> Vec<Key> {
+    try { parse_chord(text)? } catch { std.Malformed { .. } => Vec.new<Key>() }
+}
+
+priv fn k(code: u32, mods: u8) -> Key { Key { code: code, mods: mods } }
+
+test "<C-f> is ctrl and the letter f" {
+    let ks = chord("<C-f>")
+    assert ks.len() == 1u64
+    assert ks[0] == k(102u32, 4u8)
+}
+
+test "<A-1> is alt and the digit 1" {
+    let ks = chord("<A-1>")
+    assert ks.len() == 1u64
+    assert ks[0] == k(49u32, 2u8)
+}
+
+test "<S-TAB> keeps the shift bit on a named key" {
+    let ks = chord("<S-TAB>")
+    assert ks.len() == 1u64
+    assert ks[0] == k(9u32, 1u8)
+}
+
+test "<F1> uses the terminal function key code" {
+    let ks = chord("<F1>")
+    assert ks.len() == 1u64
+    assert ks[0] == k(57364u32, 0u8)
+}
+
+test "<any> and <Space> parse as keys" {
+    let ks = chord("<any><Space>")
+    assert ks.len() == 2u64
+    assert ks[0] == k(KEY_ANY, 0u8)
+    assert ks[1] == k(32u32, 0u8)
+}
+
+test "plain letters become one key each" {
+    let ks = chord("fcf")
+    assert ks.len() == 3u64
+    assert ks[0] == k(102u32, 0u8)
+    assert ks[1] == k(99u32, 0u8)
+    assert ks[2] == k(102u32, 0u8)
+}
+
+test "<allow_quantifiers> parses to its marker" {
+    let ks = chord("<allow_quantifiers>")
+    assert ks.len() == 1u64
+    assert ks[0] == k(KEY_ALLOW_QUANTIFIERS, 0u8)
+}
+
+test "a broken chord name fails as malformed" {
+    assert chord("<Bogus>").is_empty()
+    assert chord("<C-f").is_empty()
+    assert chord("<>").is_empty()
+    assert chord("").is_empty()
+}
+
+test "a count before a key reaches the command" {
+    let m = KeyMap.new()
+    m.bind([k(106u32, 0u8)], "move down=1")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(53u32, 0u8)) == Step.Pending
+    assert b.count == Option.Some(5u64)
+    assert KeyMap.feed(m, mut b, k(106u32, 0u8)) == Step.Run { command: "move down=1", count: Option.Some(5u64), any: Option.None }
+    assert b.keys.is_empty() && b.count is .None
+}
+
+test "two count digits build one count" {
+    let m = KeyMap.new()
+    m.bind([k(106u32, 0u8)], "move down=1")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(49u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(50u32, 0u8)) == Step.Pending
+    assert b.count == Option.Some(12u64)
+    assert KeyMap.feed(m, mut b, k(106u32, 0u8)) == Step.Run { command: "move down=1", count: Option.Some(12u64), any: Option.None }
+}
+
+test "a count survives a pending prefix" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("gg")?.view_of(), "move to=0")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(50u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(103u32, 0u8)) == Step.Pending
+    assert b.count == Option.Some(2u64)
+    assert KeyMap.feed(m, mut b, k(103u32, 0u8)) == Step.Run { command: "move to=0", count: Option.Some(2u64), any: Option.None }
+}
+
+test "Escape clears pending keys and the count" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("gg")?.view_of(), "move to=0")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(51u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(103u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(27u32, 0u8)) == Step.Miss
+    assert b.keys.is_empty() && b.count is .None
+}
+
+test "<any> captures the key pressed in its place" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("m<any>")?.view_of(), "set_bookmark %any")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(109u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(120u32, 0u8)) == Step.Run { command: "set_bookmark %any", count: Option.None, any: Option.Some(k(120u32, 0u8)) }
+}
+
+test "an exact chord beats <any>" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("X<any>")?.view_of(), "echo any")
+    m.bind(parse_chord("Xb")?.view_of(), "cd exact")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(88u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(98u32, 0u8)) == Step.Run { command: "cd exact", count: Option.None, any: Option.None }
+    let c = KeyBuffer {}
+    assert KeyMap.feed(m, mut c, k(88u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut c, k(122u32, 0u8)) == Step.Run { command: "echo any", count: Option.None, any: Option.Some(k(122u32, 0u8)) }
+}
+
+test "a later longer bind replaces the bare prefix" {
+    let m = KeyMap.new()
+    m.bind([k(102u32, 0u8)], "shell old")
+    m.bind(parse_chord("fcf")?.view_of(), "cd ~/linux-config")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(102u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(99u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut b, k(102u32, 0u8)) == Step.Run { command: "cd ~/linux-config", count: Option.None, any: Option.None }
+    let c = KeyBuffer {}
+    assert KeyMap.feed(m, mut c, k(102u32, 0u8)) == Step.Pending
+    assert KeyMap.feed(m, mut c, k(122u32, 0u8)) == Step.Miss
+}
+
+test "a later bare bind replaces everything under it" {
+    let m = KeyMap.new()
+    m.bind([k(103u32, 0u8)], "old")
+    m.bind(parse_chord("gc")?.view_of(), "child")
+    m.bind([k(103u32, 0u8)], "new")
+    let b = KeyBuffer {}
+    // `new` runs at once: `g` is no longer a prefix of anything.
+    assert KeyMap.feed(m, mut b, k(103u32, 0u8)) == Step.Run { command: "new", count: Option.None, any: Option.None }
+    let c = KeyBuffer {}
+    assert KeyMap.feed(m, mut c, k(103u32, 0u8)) == Step.Run { command: "new", count: Option.None, any: Option.None }
+}
+
+test "binding the same chord twice keeps the last command" {
+    let m = KeyMap.new()
+    m.bind([k(106u32, 0u8)], "first")
+    m.bind([k(106u32, 0u8)], "second")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(106u32, 0u8)) == Step.Run { command: "second", count: Option.None, any: Option.None }
+}
+
+test "<allow_quantifiers> turns counts off for the map" {
+    let m = KeyMap.new()
+    m.bind([k(KEY_ALLOW_QUANTIFIERS, 0u8)], "false")
+    m.bind([k(106u32, 0u8)], "move down=1")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(53u32, 0u8)) == Step.Miss
+    assert b.count is .None
+    assert KeyMap.feed(m, mut b, k(106u32, 0u8)) == Step.Run { command: "move down=1", count: Option.None, any: Option.None }
+}
+
+test "hints after g list each next key and its command" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("gg")?.view_of(), "move to=0")
+    m.bind(parse_chord("gt")?.view_of(), "tab_new")
+    m.bind(parse_chord("gx")?.view_of(), "shell echo x")
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(103u32, 0u8)) == Step.Pending
+    let h = m.hints(b)
+    assert h.len() == 3u64
+    assert h[0].0 == "g" && h[0].1 == "move to=0"
+    assert h[1].0 == "t" && h[1].1 == "tab_new"
+    assert h[2].0 == "x" && h[2].1 == "shell echo x"
+}
+
+test "hints are empty without pending keys" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("gg")?.view_of(), "move to=0")
+    assert m.hints(KeyBuffer {}).is_empty()
+}
+
+test "unbind removes a chord" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("jj")?.view_of(), "move down=10")
+    m.bind([k(106u32, 0u8)], "move down=1")
+    m.unbind(parse_chord("jj")?.view_of())
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(106u32, 0u8)) == Step.Run { command: "move down=1", count: Option.None, any: Option.None }
+}
+
+test "two thousand binds stay exact" {
+    let m = KeyMap.new()
+    let i: u64 = 0u64
+    while i < 2000u64 {
+        m.bind([k(122u32, 0u8), k(4096u32 + i.to_u32(), 0u8)], "cmd$i")
+        i += 1u64
+    }
+    let b = KeyBuffer {}
+    assert KeyMap.feed(m, mut b, k(122u32, 0u8)) == Step.Pending
+    let want: str = "cmd1999"
+    assert KeyMap.feed(m, mut b, k(4096u32 + 1999u32, 0u8)) == Step.Run { command: want, count: Option.None, any: Option.None }
+}

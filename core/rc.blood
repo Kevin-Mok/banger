@@ -51,13 +51,13 @@ fn reject(mut cfg: Config, path: str, line_no: u64, line: str) -> () {
 
 /// Runs one line of a file. `line_no` is 1-based and only used for reports.
 fn handle_line(path: str, home: str, line_no: u64, raw: str, mut cfg: Config, mut active: Vec<str>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    let line = raw.trim()
+    let line = raw.replace("\t", " ").trim()
     if line.is_empty() || line.starts_with("#") { return }
     let (word, rest) = split_word(line)
 
     if word == "set" {
         let (name, value) = split_word(rest)
-        if name.is_empty() || value.is_empty() || name.ends_with("!") { return reject(mut cfg, path, line_no, line) }
+        if name.is_empty() || name.ends_with("!") { return reject(mut cfg, path, line_no, line) }
         cfg.settings.insert(move name, move value)
         return
     }
@@ -118,7 +118,7 @@ priv fn keymap_line(ctx: Context, is_copy: bool, is_un: bool, rest: str, path: s
         let (src, targets) = split_word(rest)
         let found: Option<str> = .None
         for i in 0..cfg.binds.len() {
-            if cfg.binds[i].context == ctx && cfg.binds[i].chord == src {
+            if cfg.binds[i].context == ctx && chord_key(cfg.binds[i].chord.clone()) == chord_key(src) {
                 found = .Some(cfg.binds[i].command.clone())
             }
         }
@@ -163,6 +163,19 @@ fn source_path(path: str, home: str, arg: str) -> str {
     std.path.join(std.path.parent(path) ?? ".", arg)
 }
 
+/// Chord with the names inside `<...>` lowercased, so `<UP>` and `<up>` match. Other letters stay.
+fn chord_key(chord: str) -> str {
+    let parts = chord.split("<")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        match split_once(parts[i].clone(), ">") {
+            .Some((inner, after)) => { out = "$out<${std.text.ascii_lower_str(inner)}>$after" }
+            .None => { out = "$out<${parts[i]}" }
+        }
+    }
+    out
+}
+
 /// Splits at the first `sep`. `.None` when `sep` is absent.
 fn split_once(s: str, sep: str) -> Option<(str, str)> {
     if !s.contains(sep) { return .None }
@@ -179,11 +192,24 @@ fn split_word(s: str) -> (str, str) {
     }
 }
 
+/// Arguments separated by one space each: `a=1, b=2` becomes `a=1 b=2`.
+fn normalize_args(s: str) -> str {
+    let spaced = s.replace(",", " ")
+    let words = spaced.split(" ")
+    let kept: Vec<str> = []
+    for i in 0..words.len() {
+        if !words[i].is_empty() { kept.push(words[i].clone()) }
+    }
+    std.text.join(kept, " ")
+}
+
 /// Translates the known `eval` forms into plain command text. `.None` for anything else.
 fn translate_eval(raw: str) -> Option<str> {
     // `-q` only hides the output, so it is dropped.
     let expr = if raw.starts_with("-q ") { raw[3..raw.len()].clone() } else { raw.clone() }
     if expr.starts_with("fm.open_console('") { return open_console(expr) }
+    if expr == "fm.cd(ranger.RANGERDIR)" { return .Some("cd %rangerdir") }
+    if expr == "fm.execute_console(\"bulkrename\") if fm.thisdir.marked_items else fm.open_console(\"rename \")" { return .Some("bulkrename_or_rename") }
     if dirarg(expr, "cut") is .Some(arg) { return .Some("cut $arg") }
     if dirarg(expr, "copy") is .Some(arg) { return .Some("copy $arg") }
     if ui_call(expr, "console") is .Some(text) { return .Some(text) }
@@ -196,19 +222,21 @@ fn dirarg(expr: str, verb: str) -> Option<str> {
     let head = "fm.$verb(dirarg=dict("
     let tail = "), narg=quantifier)"
     if expr.len() < head.len() + tail.len() || !expr.starts_with(head) || !expr.ends_with(tail) { return .None }
-    .Some(expr[head.len()..expr.len() - tail.len()].clone())
+    .Some(normalize_args(expr[head.len()..expr.len() - tail.len()].clone()))
 }
 
-/// `fm.open_console('TEXT' + fm.thisfile.relative_path..., position=N)` gives `open_console TEXT%f`.
-/// The position is dropped. Shortcut: cursor always lands at the end, upgrade by adding it back.
+/// `fm.open_console('TEXT' + fm.thisfile.relative_path..., position=N)` gives `console TEXT%f`,
+/// or `console -pN TEXT%f` with a position.
 fn open_console(expr: str) -> Option<str> {
     let (text, after) = split_once(expr.replace("fm.open_console('", ""), "'") ?? return .None
     let name = " + fm.thisfile.relative_path.replace(\"%\", \"%%\")"
-    if after == ")" { return .Some("open_console $text") }
+    if after == ")" { return .Some("console ${text.trim()}") }
     if after.starts_with(name) {
         let more = after.replace(name, "")
-        if more == ")" || (more.starts_with(", position=") && more.ends_with(")")) {
-            return .Some("open_console ${text}%f")
+        if more == ")" { return .Some("console $text%f") }
+        if more.starts_with(", position=") && more.ends_with(")") {
+            let pos = more.replace(", position=", "").replace(")", "")
+            if !pos.is_empty() { return .Some("console -p$pos $text%f") }
         }
     }
     .None
@@ -220,7 +248,7 @@ fn ui_call(expr: str, area: str) -> Option<str> {
     if !expr.starts_with(head) { return .None }
     let (name, args) = split_once(expr.replace(head, ""), "(") ?? return .None
     if name.is_empty() || name.contains(" ") || name.contains(".") || !args.ends_with(")") { return .None }
-    let arg = args.replace(")", "").trim()
+    let arg = normalize_args(args.replace(")", ""))
     if arg.is_empty() { return .Some("${area}_$name") }
     .Some("${area}_$name $arg")
 }

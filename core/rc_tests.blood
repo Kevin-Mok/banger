@@ -111,8 +111,8 @@ test "fm.open_console eval form adds the file name" {
     provide { std.sys.MemFs } {
         let cfg = load_text("map A eval fm.open_console('rename ' + fm.thisfile.relative_path.replace(\"%\", \"%%\"))\nmap I eval fm.open_console('rename ' + fm.thisfile.relative_path.replace(\"%\", \"%%\"), position=7)\n")?
         assert cfg.binds.len() == 2
-        assert cfg.binds[0] == Bind { context: .Browser, chord: "A", command: "open_console rename %f" }
-        assert cfg.binds[1] == Bind { context: .Browser, chord: "I", command: "open_console rename %f" }
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "A", command: "console rename %f" }
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "I", command: "console -p7 rename %f" }
     }
 }
 
@@ -128,11 +128,11 @@ test "fm.ui.console and fm.ui.taskview eval forms become named commands" {
 
 test "unknown eval is reported with its file and line" {
     provide { std.sys.MemFs } {
-        let cfg = load_text("eval os.system('x')\nmap Z eval fm.cd(ranger.RANGERDIR)\n")?
+        let cfg = load_text("eval os.system('x')\nmap Z eval fm.cd(somewhere)\n")?
         assert cfg.binds.is_empty()
         assert cfg.unsupported.len() == 2
         assert cfg.unsupported[0] == "/cfg/rc.conf:1: eval os.system('x')"
-        assert cfg.unsupported[1] == "/cfg/rc.conf:2: map Z eval fm.cd(ranger.RANGERDIR)"
+        assert cfg.unsupported[1] == "/cfg/rc.conf:2: map Z eval fm.cd(somewhere)"
     }
 }
 
@@ -181,5 +181,61 @@ test "eval -q is read like eval" {
         let cfg = load_text("tmap J eval -q fm.ui.taskview.task_move(-1)\n")?
         assert cfg.binds.len() == 1
         assert cfg.binds[0] == Bind { context: .Taskview, chord: "J", command: "taskview_task_move -1" }
+    }
+}
+
+test "chords inside angle brackets ignore case, other letters do not" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("pmap <up> k\ncopypmap <UP> j\nmap g cd /a\ncopymap G x\n")?
+        assert cfg.binds.len() == 3
+        assert cfg.binds[1] == Bind { context: .Pager, chord: "j", command: "k" }
+        assert cfg.unsupported.len() == 1
+        assert cfg.unsupported[0] == "/cfg/rc.conf:4: copymap G x"
+    }
+}
+
+test "ui arguments are separated by one space" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("cmap <left> eval fm.ui.console.move(right=-1, absolute=True)\n")?
+        assert cfg.binds[0] == Bind { context: .Console, chord: "<left>", command: "console_move right=-1 absolute=True" }
+    }
+}
+
+test "open_console keeps the position as console -pN" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map I eval fm.open_console('rename ' + fm.thisfile.relative_path.replace(\"%\", \"%%\"), position=7)\n")?
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "I", command: "console -p7 rename %f" }
+    }
+}
+
+test "bulkrename conditional becomes bulkrename_or_rename" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map cw eval fm.execute_console(\"bulkrename\") if fm.thisdir.marked_items else fm.open_console(\"rename \")\n")?
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "cw", command: "bulkrename_or_rename" }
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "eval fm.cd(ranger.RANGERDIR) becomes cd %rangerdir" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map gR eval fm.cd(ranger.RANGERDIR)\n")?
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "gR", command: "cd %rangerdir" }
+    }
+}
+
+test "set NAME with no value stores an empty string" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("set global_inode_type_filter\n")?
+        assert cfg.settings.lookup("global_inode_type_filter") == .Some("")
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "words are separated by any run of spaces or tabs" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map\tq\tquit\nmap  a   cd /x\n")?
+        assert cfg.binds.len() == 2
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "q", command: "quit" }
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "a", command: "cd /x" }
     }
 }

@@ -230,7 +230,8 @@ fn dirarg(expr: str, verb: str) -> Option<str> {
 fn open_console(expr: str) -> Option<str> {
     let (text, after) = split_once(expr.replace("fm.open_console('", ""), "'") ?? return .None
     let name = " + fm.thisfile.relative_path.replace(\"%\", \"%%\")"
-    if after == ")" { return .Some("console ${text.trim()}") }
+    // `%space` keeps a space at the end, which reading the command would trim.
+    if after == ")" { return .Some(if text.ends_with(" ") { "console ${text.trim()}%space" } else { "console $text" }) }
     if after.starts_with(name) {
         let more = after.replace(name, "")
         if more == ")" { return .Some("console $text%f") }

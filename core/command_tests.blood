@@ -1,0 +1,115 @@
+namespace rbcore
+
+fn sample() -> Macros {
+    Macros {
+        file: "/w/a.txt",
+        dir: "/w",
+        selection: ["/w/a.txt", "/w/b c.txt"],
+        buffer: ["/w/x"],
+        tagged: ["/w/t"],
+        confdir: "/home/k/.config/rb",
+        any: "bm",
+    }
+}
+
+test "one command with arguments" {
+    let cmds = parse_commands("move down=1", Map.new())
+    assert cmds.len() == 1
+    assert cmds[0] == Command { name: "move", rest: "down=1", count: .None }
+}
+
+test "chain splits on semicolons" {
+    let cmds = parse_commands("chain a; b", Map.new())
+    assert cmds.len() == 2
+    assert cmds[0] == Command { name: "a", rest: "", count: .None }
+    assert cmds[1] == Command { name: "b", rest: "", count: .None }
+}
+
+test "semicolon inside quotes does not split" {
+    let cmds = parse_commands("shell echo 'a;b'", Map.new())
+    assert cmds.len() == 1
+    assert cmds[0].rest == "echo 'a;b'"
+}
+
+test "empty chain parts are skipped" {
+    let cmds = parse_commands("a;; ;b;", Map.new())
+    assert cmds.len() == 2
+}
+
+test "nested alias keeps arguments typed after it" {
+    let aliases = Map.new()
+    aliases.insert("x", "y 1")
+    aliases.insert("y", "move down=1")
+    let cmds = parse_commands("x 2", aliases)
+    assert cmds.len() == 1
+    assert cmds[0] == Command { name: "move", rest: "down=1 1 2", count: .None }
+}
+
+test "alias loop stops" {
+    let aliases = Map.new()
+    aliases.insert("a", "b")
+    aliases.insert("b", "a")
+    let cmds = parse_commands("a", aliases)
+    assert cmds.len() == 1
+}
+
+test "quote in file name" {
+    let m = sample()
+    m.file = "/w/it's.txt"
+    assert expand_macros("%f", m, true)? == r#"'/w/it'\''s.txt'"#
+}
+
+test "spaces, newline, dollar, backtick and semicolon stay literal" {
+    let m = sample()
+    m.selection = ["/w/a b\n$$x`y`;z"]
+    assert expand_macros("%p", m, true)? == "'/w/a b\n$$x`y`;z'"
+}
+
+test "leading dash becomes ./ when quoted" {
+    let m = sample()
+    m.selection = ["-rf"]
+    assert expand_macros("%s", m, true)? == "'./-rf'"
+    assert expand_macros("%s", m, false)? == "-rf"
+}
+
+test "double percent is a literal percent" {
+    assert expand_macros("100%%%space", sample(), false)? == "100% "
+}
+
+test "confdir is the longest macro name" {
+    assert expand_macros("%confdir/x", sample(), false)? == "/home/k/.config/rb/x"
+}
+
+test "empty selection fails" {
+    let m = sample()
+    m.selection = []
+    let s = try expand_macros("%s", m, true)
+    let p = try expand_macros("%p", m, true)
+    assert s.is_err()
+    assert p.is_err()
+}
+
+test "empty tagged list is not an error" {
+    let m = sample()
+    m.tagged = []
+    assert expand_macros("[%t]", m, false)? == "[]"
+}
+
+test "macro text in a name is not expanded again" {
+    let m = sample()
+    m.file = "%s"
+    m.selection = ["/w/%t"]
+    assert expand_macros("%f %s", m, false)? == "%s %t"
+}
+
+test "tagged and copied files" {
+    assert expand_macros("%t|%c", sample(), false)? == "/w/t|/w/x"
+}
+
+test "unknown macro and trailing percent stay literal" {
+    assert expand_macros("%q 5%", sample(), false)? == "%q 5%"
+}
+
+test "unquoted file is raw" {
+    assert expand_macros("%d/%f", sample(), false)? == "/w//w/a.txt"
+}

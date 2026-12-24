@@ -27,14 +27,14 @@ priv const I_BUILD: Icon = Icon { glyph: 0xf0adu32, color: 0x016e7680u32 }
 priv const I_GIT: Icon = Icon { glyph: 0xe702u32, color: 0x01f1502fu32 }
 priv const I_DOCKER: Icon = Icon { glyph: 0xf308u32, color: 0x012496edu32 }
 priv const I_NPM: Icon = Icon { glyph: 0xe71eu32, color: 0x01cb3837u32 }
-priv const I_YARN: Icon = Icon { glyph: 0xe718u32, color: 0x012c8e6cu32 }
+priv const I_YARN: Icon = Icon { glyph: 0xe6a7u32, color: 0x012c8e6cu32 }
 priv const I_NODE: Icon = Icon { glyph: 0xe718u32, color: 0x0168a063u32 }
 priv const I_MAKE: Icon = Icon { glyph: 0xf0adu32, color: 0x016e7680u32 }
 priv const I_LICENSE: Icon = Icon { glyph: 0xf0a3u32, color: 0x01d4d4d4u32 }
 priv const I_VIM: Icon = Icon { glyph: 0xe62bu32, color: 0x01019733u32 }
-priv const I_BREW: Icon = Icon { glyph: 0xe718u32, color: 0x01fbb040u32 }
+priv const I_BREW: Icon = Icon { glyph: 0xe7fdu32, color: 0x01fbb040u32 }
 priv const I_APPLE: Icon = Icon { glyph: 0xf179u32, color: 0x01d4d4d4u32 }
-priv const I_VAGRANT: Icon = Icon { glyph: 0xf108u32, color: 0x01156bb3u32 }
+priv const I_VAGRANT: Icon = Icon { glyph: 0xe8d0u32, color: 0x01156bb3u32 }
 priv const I_CONFIG: Icon = Icon { glyph: 0xf013u32, color: 0x0194a3b8u32 }
 priv const I_KEY: Icon = Icon { glyph: 0xf084u32, color: 0x01f0c040u32 }
 priv const I_LOCK: Icon = Icon { glyph: 0xf023u32, color: 0x01f0c040u32 }
@@ -75,7 +75,7 @@ priv const I_VUE: Icon = Icon { glyph: 0xf0844u32, color: 0x0141b883u32 }
 priv const I_SVELTE: Icon = Icon { glyph: 0xe697u32, color: 0x01ff3e00u32 }
 priv const I_ASTRO: Icon = Icon { glyph: 0xe6b3u32, color: 0x01ff5f03u32 }
 priv const I_JSON: Icon = Icon { glyph: 0xe60bu32, color: 0x01cbcb41u32 }
-priv const I_YAML: Icon = Icon { glyph: 0xf481u32, color: 0x01cb171eu32 }
+priv const I_YAML: Icon = Icon { glyph: 0xe6a8u32, color: 0x01cb171eu32 }
 priv const I_TOML: Icon = Icon { glyph: 0xe6b2u32, color: 0x019c422du32 }
 priv const I_XML: Icon = Icon { glyph: 0xe619u32, color: 0x01e37933u32 }
 priv const I_CSV: Icon = Icon { glyph: 0xf1c3u32, color: 0x01217346u32 }
@@ -196,7 +196,7 @@ priv const EXT_TABLE: [(str, Icon); 225] = [
     ("lock", I_LOCK),
     ("pem", I_KEY), ("crt", I_KEY), ("cer", I_KEY), ("der", I_KEY), ("p12", I_KEY),
     ("pfx", I_KEY), ("key", I_KEY), ("pub", I_KEY), ("gpg", I_KEY), ("asc", I_KEY), ("sig", I_KEY),
-    ("torrent", I_TORRENT), ("desktop", I_APPLE), ("service", I_SERVICE), ("socket", I_SERVICE),
+    ("torrent", I_TORRENT), ("desktop", I_CONFIG), ("service", I_SERVICE), ("socket", I_SERVICE),
     ("timer", I_SERVICE), ("diff", I_DIFF), ("patch", I_DIFF),
     ("bak", I_BAK), ("tmp", I_BAK), ("swp", I_BAK), ("swo", I_BAK),
 ]

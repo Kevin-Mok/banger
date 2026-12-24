@@ -15,16 +15,23 @@ pub struct Macros {
 /// Splits `chain a; b` and replaces aliases.
 pub fn parse_commands(line: str, aliases: Map<str, str>) -> Vec<Command> {
     let out: Vec<Command> = []
-    for part in split_chain(strip_chain(line.trim())) {
-        let full = expand_alias(part.trim(), aliases)
-        for seg in split_chain(full) {
-            let text = seg.trim()
-            if text.is_empty() { continue }
-            let end = word_end(text)
-            out.push(Command { name: text[0..end].clone(), rest: text[end..text.len()].trim().clone(), count: .None })
-        }
-    }
+    add_commands(mut out, line, aliases, 0)
     out
+}
+
+/// Only `chain` splits on `;`. In `shell a; b` the `;` belongs to the shell.
+/// `depth` stops an alias whose chain names itself.
+fn add_commands(mut out: Vec<Command>, line: str, aliases: Map<str, str>, depth: u64) {
+    let text = expand_alias(line.trim(), aliases).trim().clone()
+    let end = word_end(text)
+    let name = text[0..end].clone()
+    let rest = text[end..text.len()].trim().clone()
+    if name == "chain" {
+        if depth >= 4 { return }
+        for part in split_chain(rest) { add_commands(mut out, part, aliases, depth + 1) }
+    } else if !name.is_empty() {
+        out.push(Command { name: move name, rest: move rest, count: .None })
+    }
 }
 
 /// Replaces the first word with its alias, again and again, up to 8 steps, so `a -> b -> a` stops.
@@ -54,10 +61,6 @@ pub fn expand_macros(line: str, m: Macros, quote: bool) -> str fails { std.NotFo
         continue(i + name.len() + 1)
     }
     std.text.from_utf8_lossy(out.view_of())
-}
-
-fn strip_chain(s: str) -> str {
-    if s == "chain" { "" } else if s.starts_with("chain ") { s[6..s.len()].clone() } else { s.clone() }
 }
 
 /// Splits on `;` outside single or double quotes.
@@ -98,32 +101,34 @@ fn macro_name(line: str, at: u64) -> str {
 
 fn macro_text(name: str, m: Macros, quote: bool) -> str fails { std.NotFound } {
     if name == "" || name == "%" { return "%" }
-    if name == "f" { return quote_one(m.file, quote) }
+    if name == "f" { return quote_one(local_name(m.file, m.dir), quote) }
     if name == "d" { return quote_one(m.dir, quote) }
     if name == "s" || name == "p" {
         if m.selection.is_empty() { fail NotFound {} }
-        return join_paths(m.selection, quote, name == "s")
+        if name == "p" { return join_paths(m.selection, quote) }
+        let names: Vec<str> = []
+        for p in m.selection { names.push(local_name(p, m.dir)) }
+        return join_paths(names, quote)
     }
-    if name == "c" { return join_paths(m.buffer, quote, false) }
-    if name == "t" { return join_paths(m.tagged, quote, false) }
-    if name == "confdir" { return quote_one(m.confdir, quote) }
-    if name == "rangerdir" { return "" }
+    if name == "c" { return join_paths(m.buffer, quote) }
+    if name == "t" { return join_paths(m.tagged, quote) }
+    // There is no program folder like ranger's, so `%rangerdir` is the config folder too.
+    if name == "confdir" || name == "rangerdir" { return quote_one(m.confdir, quote) }
     if name == "space" { return " " }
     if quote { quote_one(m.any, true) } else { m.any }
 }
 
-priv fn join_paths(paths: Vec<str>, quote: bool, base: bool) -> str {
+fn join_paths(paths: Vec<str>, quote: bool) -> str {
     let parts: Vec<str> = []
-    for p in paths {
-        let shown = if base { basename(p) } else { p.clone() }
-        parts.push(quote_one(shown, quote))
-    }
+    for p in paths { parts.push(quote_one(p, quote)) }
     std.text.join(parts, " ")
 }
 
-fn basename(p: str) -> str {
-    let parts = p.split("/")
-    parts[parts.len() - 1].clone()
+/// The bare name of a file in `dir`. A file from another folder keeps its full path,
+/// so it can never be mistaken for one with the same name here.
+fn local_name(p: str, dir: str) -> str {
+    let prefix = if dir == "/" { "/" } else { "$dir/" }
+    if p.starts_with(prefix) && !p[prefix.len()..p.len()].contains("/") { p[prefix.len()..p.len()].clone() } else { p.clone() }
 }
 
 /// Single-quotes `p` for `sh`. A leading `-` gets `./` so it is never read as an option.

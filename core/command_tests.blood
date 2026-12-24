@@ -25,14 +25,29 @@ test "chain splits on semicolons" {
     assert cmds[1] == Command { name: "b", rest: "", count: .None }
 }
 
-test "semicolon inside quotes does not split" {
-    let cmds = parse_commands("shell echo 'a;b'", Map.new())
+test "without chain, a semicolon belongs to the command" {
+    let cmds = parse_commands("shell echo a; echo b", Map.new())
     assert cmds.len() == 1
+    assert cmds[0] == Command { name: "shell", rest: "echo a; echo b", count: .None }
+}
+
+test "an alias may hold a chain, and a chain that names itself stops" {
+    let aliases = Map.new()
+    aliases.insert("both", "chain a; b 1")
+    aliases.insert("me", "chain me; c")
+    assert parse_commands("both 2", aliases).len() == 2
+    assert parse_commands("both 2", aliases)[1].rest == "1 2"
+    assert parse_commands("me", aliases).len() < 20
+}
+
+test "semicolon inside quotes does not split a chain" {
+    let cmds = parse_commands("chain shell echo 'a;b'; c", Map.new())
+    assert cmds.len() == 2
     assert cmds[0].rest == "echo 'a;b'"
 }
 
 test "empty chain parts are skipped" {
-    let cmds = parse_commands("a;; ;b;", Map.new())
+    let cmds = parse_commands("chain a;; ;b;", Map.new())
     assert cmds.len() == 2
 }
 
@@ -56,7 +71,7 @@ test "alias loop stops" {
 test "quote in file name" {
     let m = sample()
     m.file = "/w/it's.txt"
-    assert expand_macros("%f", m, true)? == r#"'/w/it'\''s.txt'"#
+    assert expand_macros("%f", m, true)? == r#"'it'\''s.txt'"#
 }
 
 test "spaces, newline, dollar, backtick and semicolon stay literal" {
@@ -67,7 +82,7 @@ test "spaces, newline, dollar, backtick and semicolon stay literal" {
 
 test "leading dash becomes ./ when quoted" {
     let m = sample()
-    m.selection = ["-rf"]
+    m.selection = ["/w/-rf"]
     assert expand_macros("%s", m, true)? == "'./-rf'"
     assert expand_macros("%s", m, false)? == "-rf"
 }
@@ -110,6 +125,20 @@ test "unknown macro and trailing percent stay literal" {
     assert expand_macros("%q 5%", sample(), false)? == "%q 5%"
 }
 
-test "unquoted file is raw" {
-    assert expand_macros("%d/%f", sample(), false)? == "/w//w/a.txt"
+test "a folder and a file name join into a path" {
+    assert expand_macros("%d/%f", sample(), false)? == "/w/a.txt"
+    assert expand_macros("%s", sample(), true)? == "'a.txt' 'b c.txt'"
+}
+
+test "a file marked in another folder keeps its full path" {
+    let m = sample()
+    m.selection = ["/other/a.txt", "/w/sub/a.txt", "/w/a.txt"]
+    assert expand_macros("%s", m, true)? == "'/other/a.txt' '/w/sub/a.txt' 'a.txt'"
+}
+
+test "names in the root folder" {
+    let m = sample()
+    m.dir = "/"
+    m.file = "/etc"
+    assert expand_macros("%f", m, false)? == "etc"
 }

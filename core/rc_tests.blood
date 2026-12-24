@@ -1,0 +1,185 @@
+namespace rbcore
+
+// Every test runs in an in-memory file system, so nothing touches a real config.
+
+fn setup() -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/cfg")?
+    std.sys.Fs.make_dir_all("/home/t")?
+}
+
+fn load_text(text: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError } {
+    setup()?
+    std.sys.write_text("/cfg/rc.conf", text)?
+    load_config("/cfg/rc.conf", "/home/t")?
+}
+
+test "comments and blank lines are skipped" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("# a comment\n\n   # indented comment\n#map x quit\nmap q quit\n")?
+        assert cfg.binds.len() == 1
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "q", command: "quit" }
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "set, alias and default_linemode are stored" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("set show_hidden true\nset hidden_filter ^x|y\nalias ll shell ls -l\ndefault_linemode devicons\n")?
+        assert cfg.settings.lookup("show_hidden") == .Some("true")
+        assert cfg.settings.lookup("hidden_filter") == .Some("^x|y")
+        assert cfg.settings.lookup("default_linemode") == .Some("devicons")
+        assert cfg.aliases.lookup("ll") == .Some("shell ls -l")
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "a toggle set is unsupported" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("set viewmode!\n")?
+        assert cfg.settings.is_empty()
+        assert cfg.unsupported.len() == 1
+        assert cfg.unsupported[0] == "/cfg/rc.conf:1: set viewmode!"
+    }
+}
+
+test "setlocal is stored under its path" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("setlocal path=/srv/x sort mtime\n")?
+        assert cfg.settings.lookup("local:/srv/x:sort") == .Some("mtime")
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "map, cmap, pmap and tmap bind in their own context" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map a cd /x\ncmap b foo\npmap c bar\ntmap d baz\n")?
+        assert cfg.binds.len() == 4
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "a", command: "cd /x" }
+        assert cfg.binds[1] == Bind { context: .Console, chord: "b", command: "foo" }
+        assert cfg.binds[2] == Bind { context: .Pager, chord: "c", command: "bar" }
+        assert cfg.binds[3] == Bind { context: .Taskview, chord: "d", command: "baz" }
+    }
+}
+
+test "copymap copies the binding to every target" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map q quit\ncopymap q ZZ ZQ\n")?
+        assert cfg.binds.len() == 3
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "ZZ", command: "quit" }
+        assert cfg.binds[2] == Bind { context: .Browser, chord: "ZQ", command: "quit" }
+    }
+}
+
+test "copycmap, copypmap and copytmap use their own context" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("cmap a foo\ncopycmap a b\ntmap k down\ncopytmap k j\n")?
+        assert cfg.binds.len() == 4
+        assert cfg.binds[1] == Bind { context: .Console, chord: "b", command: "foo" }
+        assert cfg.binds[3] == Bind { context: .Taskview, chord: "j", command: "down" }
+    }
+}
+
+test "unmap and uncmap store an empty command" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("cmap a foo\nuncmap a\nmap x quit\nunmap x\n")?
+        assert cfg.binds.len() == 4
+        assert cfg.binds[1] == Bind { context: .Console, chord: "a", command: "" }
+        assert cfg.binds[3] == Bind { context: .Browser, chord: "x", command: "" }
+    }
+}
+
+test "chmod eval loop makes 6 binds" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("eval for arg in \"rwxXst\": cmd(\"map +u{0} shell -f chmod u+{0} %s\".format(arg))\n")?
+        assert cfg.binds.len() == 6
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "+ur", command: "shell -f chmod u+r %s" }
+        assert cfg.binds[5] == Bind { context: .Browser, chord: "+ut", command: "shell -f chmod u+t %s" }
+        assert cfg.unsupported.is_empty()
+    }
+}
+
+test "fm.cut and fm.copy eval forms become cut and copy" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map dgg eval fm.cut(dirarg=dict(to=0), narg=quantifier)\nmap yj eval fm.copy(dirarg=dict(down=1), narg=quantifier)\n")?
+        assert cfg.binds.len() == 2
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "dgg", command: "cut to=0" }
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "yj", command: "copy down=1" }
+    }
+}
+
+test "fm.open_console eval form adds the file name" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("map A eval fm.open_console('rename ' + fm.thisfile.relative_path.replace(\"%\", \"%%\"))\nmap I eval fm.open_console('rename ' + fm.thisfile.relative_path.replace(\"%\", \"%%\"), position=7)\n")?
+        assert cfg.binds.len() == 2
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "A", command: "open_console rename %f" }
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "I", command: "open_console rename %f" }
+    }
+}
+
+test "fm.ui.console and fm.ui.taskview eval forms become named commands" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("cmap <tab> eval fm.ui.console.tab(-1)\ncmap <ESC> eval fm.ui.console.close()\ntmap q eval fm.ui.taskview.close()\n")?
+        assert cfg.binds.len() == 3
+        assert cfg.binds[0] == Bind { context: .Console, chord: "<tab>", command: "console_tab -1" }
+        assert cfg.binds[1] == Bind { context: .Console, chord: "<ESC>", command: "console_close" }
+        assert cfg.binds[2] == Bind { context: .Taskview, chord: "q", command: "taskview_close" }
+    }
+}
+
+test "unknown eval is reported with its file and line" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("eval os.system('x')\nmap Z eval fm.cd(ranger.RANGERDIR)\n")?
+        assert cfg.binds.is_empty()
+        assert cfg.unsupported.len() == 2
+        assert cfg.unsupported[0] == "/cfg/rc.conf:1: eval os.system('x')"
+        assert cfg.unsupported[1] == "/cfg/rc.conf:2: map Z eval fm.cd(ranger.RANGERDIR)"
+    }
+}
+
+test "source loads a file relative to its own folder" {
+    provide { std.sys.MemFs } {
+        setup()?
+        std.sys.write_text("/cfg/other.conf", "map w down\n")?
+        let cfg = load_text("source other.conf\nmap r quit\n")?
+        assert cfg.binds.len() == 2
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "w", command: "down" }
+        assert cfg.binds[1] == Bind { context: .Browser, chord: "r", command: "quit" }
+    }
+}
+
+test "source expands ~ to the home folder" {
+    provide { std.sys.MemFs } {
+        setup()?
+        std.sys.write_text("/home/t/extra.conf", "map e edit\n")?
+        let cfg = load_text("source ~/extra.conf\n")?
+        assert cfg.binds.len() == 1
+        assert cfg.binds[0] == Bind { context: .Browser, chord: "e", command: "edit" }
+    }
+}
+
+test "a source cycle stops instead of looping" {
+    provide { std.sys.MemFs } {
+        setup()?
+        std.sys.write_text("/cfg/a.conf", "source b.conf\nmap a quit\n")?
+        std.sys.write_text("/cfg/b.conf", "source a.conf\nmap b down\n")?
+        let cfg = load_config("/cfg/a.conf", "/home/t")?
+        assert cfg.binds.len() == 2
+        assert cfg.unsupported.len() == 1
+        assert cfg.unsupported[0] == "/cfg/b.conf:1: source a.conf"
+    }
+}
+
+test "a missing file fails with its path" {
+    provide { std.sys.MemFs } {
+        setup()?
+        assert try { let _ = load_config("/nope/rc.conf", "/home/t")?; false } catch { std.sys.IoError { path, .. } => path == "/nope/rc.conf" }
+    }
+}
+
+test "eval -q is read like eval" {
+    provide { std.sys.MemFs } {
+        let cfg = load_text("tmap J eval -q fm.ui.taskview.task_move(-1)\n")?
+        assert cfg.binds.len() == 1
+        assert cfg.binds[0] == Bind { context: .Taskview, chord: "J", command: "taskview_task_move -1" }
+    }
+}

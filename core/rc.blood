@@ -17,7 +17,225 @@ pub struct Config {
     unsupported: Vec<str>
 }
 
-pub fn load_config(path: str, _home: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.exists(path)?
-    Config { settings: Map.new(), aliases: Map.new(), binds: [], unsupported: [] }
+/// Loads `path` and the files it sources. `~` in a `source` path means `home`.
+/// `setlocal path=P NAME VALUE` is stored under the key `local:P:NAME`.
+pub fn load_config(path: str, home: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cfg = Config { settings: Map.new(), aliases: Map.new(), binds: [], unsupported: [] }
+    let active: Vec<str> = []
+    load_file(path, home, mut cfg, mut active)?
+    cfg
+}
+
+/// Reads one file as text. `.None` when it is not UTF-8.
+fn read_rc(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { std.Malformed { .. } => .None, _ => ? }
+}
+
+fn load_file(path: str, home: str, mut cfg: Config, mut active: Vec<str>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    active.push(path.clone())
+    match read_rc(path)? {
+        .None => cfg.unsupported.push("$path:0: not UTF-8 text")
+        .Some(text) => {
+            let lines = text.lines()
+            for i in 0..lines.len() {
+                handle_line(path, home, i + 1, lines[i], mut cfg, mut active)?
+            }
+        }
+    }
+    let _ = active.pop() ?? ""
+}
+
+fn reject(mut cfg: Config, path: str, line_no: u64, line: str) -> () {
+    cfg.unsupported.push("$path:$line_no: $line")
+}
+
+/// Runs one line of a file. `line_no` is 1-based and only used for reports.
+fn handle_line(path: str, home: str, line_no: u64, raw: str, mut cfg: Config, mut active: Vec<str>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let line = raw.trim()
+    if line.is_empty() || line.starts_with("#") { return }
+    let (word, rest) = split_word(line)
+
+    if word == "set" {
+        let (name, value) = split_word(rest)
+        if name.is_empty() || value.is_empty() || name.ends_with("!") { return reject(mut cfg, path, line_no, line) }
+        cfg.settings.insert(move name, move value)
+        return
+    }
+    if word == "setlocal" {
+        let (spec, after) = split_word(rest)
+        let (name, value) = split_word(after)
+        if !spec.starts_with("path=") || name.is_empty() || value.is_empty() { return reject(mut cfg, path, line_no, line) }
+        let key = "local:${spec.replace("path=", "")}:$name"
+        cfg.settings.insert(move key, move value)
+        return
+    }
+    if word == "alias" {
+        let (name, command) = split_word(rest)
+        if name.is_empty() || command.is_empty() { return reject(mut cfg, path, line_no, line) }
+        cfg.aliases.insert(move name, move command)
+        return
+    }
+    if word == "default_linemode" {
+        if rest.is_empty() { return reject(mut cfg, path, line_no, line) }
+        cfg.settings.insert("default_linemode", rest.clone())
+        return
+    }
+    if word == "source" {
+        let target = source_path(path, home, rest)
+        if active.contains(target) { return reject(mut cfg, path, line_no, line) }
+        load_file(target, home, mut cfg, mut active)?
+        return
+    }
+    if word == "eval" {
+        match expand_for(rest) {
+            .Some(lines) => {
+                for i in 0..lines.len() {
+                    handle_line(path, home, line_no, lines[i], mut cfg, mut active)?
+                }
+            }
+            .None => reject(mut cfg, path, line_no, line)
+        }
+        return
+    }
+
+    let is_copy = word.starts_with("copy")
+    let is_un = word.starts_with("un")
+    let base = if is_copy { word.replace("copy", "") } else if is_un { word.replace("un", "") } else { word }
+    match context_of(base) {
+        .None => reject(mut cfg, path, line_no, line)
+        .Some(ctx) => keymap_line(ctx, is_copy, is_un, rest, path, line_no, line, mut cfg)
+    }
+}
+
+/// `map`-family lines: `map KEY COMMAND`, `copymap SRC DST...`, `unmap KEY`.
+priv fn keymap_line(ctx: Context, is_copy: bool, is_un: bool, rest: str, path: str, line_no: u64, line: str, mut cfg: Config) -> () {
+    if is_un {
+        if rest.is_empty() || rest.contains(" ") { return reject(mut cfg, path, line_no, line) }
+        cfg.binds.push(Bind { context: ctx, chord: rest.clone(), command: "" })
+        return
+    }
+    if is_copy {
+        let (src, targets) = split_word(rest)
+        let found: Option<str> = .None
+        for i in 0..cfg.binds.len() {
+            if cfg.binds[i].context == ctx && cfg.binds[i].chord == src {
+                found = .Some(cfg.binds[i].command.clone())
+            }
+        }
+        match found {
+            .Some(command) if !command.is_empty() => {
+                let parts = targets.split(" ")
+                for i in 0..parts.len() {
+                    if !parts[i].is_empty() {
+                        cfg.binds.push(Bind { context: ctx, chord: parts[i].clone(), command: command.clone() })
+                    }
+                }
+            }
+            _ => reject(mut cfg, path, line_no, line)
+        }
+        return
+    }
+    let (chord, command) = split_word(rest)
+    if chord.is_empty() || command.is_empty() { return reject(mut cfg, path, line_no, line) }
+    let (verb, expr) = split_word(command)
+    if verb == "eval" {
+        match translate_eval(expr) {
+            .Some(text) => cfg.binds.push(Bind { context: ctx, chord: chord, command: text })
+            .None => reject(mut cfg, path, line_no, line)
+        }
+        return
+    }
+    cfg.binds.push(Bind { context: ctx, chord: chord, command: command })
+}
+
+fn context_of(word: str) -> Option<Context> {
+    if word == "map" { return .Some(.Browser) }
+    if word == "cmap" { return .Some(.Console) }
+    if word == "pmap" { return .Some(.Pager) }
+    if word == "tmap" { return .Some(.Taskview) }
+    .None
+}
+
+/// Where `source` looks: `~/x` under home, a relative path next to the sourcing file.
+fn source_path(path: str, home: str, arg: str) -> str {
+    if arg.starts_with("~/") { return std.path.join(home, arg.replace("~/", "")) }
+    if arg.starts_with("/") { return arg.clone() }
+    std.path.join(std.path.parent(path) ?? ".", arg)
+}
+
+/// Splits at the first `sep`. `.None` when `sep` is absent.
+fn split_once(s: str, sep: str) -> Option<(str, str)> {
+    if !s.contains(sep) { return .None }
+    let at = s.find(sep) ?? 0
+    .Some((s[0..at].clone(), s[at + sep.len()..s.len()].clone()))
+}
+
+/// First word and the trimmed rest of the line.
+fn split_word(s: str) -> (str, str) {
+    let t = s.trim()
+    match split_once(t, " ") {
+        .Some((head, tail)) => (head, tail.trim())
+        .None => (t, "")
+    }
+}
+
+/// Translates the known `eval` forms into plain command text. `.None` for anything else.
+fn translate_eval(raw: str) -> Option<str> {
+    // `-q` only hides the output, so it is dropped.
+    let expr = if raw.starts_with("-q ") { raw[3..raw.len()].clone() } else { raw.clone() }
+    if expr.starts_with("fm.open_console('") { return open_console(expr) }
+    if dirarg(expr, "cut") is .Some(arg) { return .Some("cut $arg") }
+    if dirarg(expr, "copy") is .Some(arg) { return .Some("copy $arg") }
+    if ui_call(expr, "console") is .Some(text) { return .Some(text) }
+    if ui_call(expr, "taskview") is .Some(text) { return .Some(text) }
+    .None
+}
+
+/// `fm.VERB(dirarg=dict(ARG), narg=quantifier)` gives ARG, such as `to=0`.
+fn dirarg(expr: str, verb: str) -> Option<str> {
+    let head = "fm.$verb(dirarg=dict("
+    let tail = "), narg=quantifier)"
+    if expr.len() < head.len() + tail.len() || !expr.starts_with(head) || !expr.ends_with(tail) { return .None }
+    .Some(expr[head.len()..expr.len() - tail.len()].clone())
+}
+
+/// `fm.open_console('TEXT' + fm.thisfile.relative_path..., position=N)` gives `open_console TEXT%f`.
+/// The position is dropped. Shortcut: cursor always lands at the end, upgrade by adding it back.
+fn open_console(expr: str) -> Option<str> {
+    let (text, after) = split_once(expr.replace("fm.open_console('", ""), "'") ?? return .None
+    let name = " + fm.thisfile.relative_path.replace(\"%\", \"%%\")"
+    if after == ")" { return .Some("open_console $text") }
+    if after.starts_with(name) {
+        let more = after.replace(name, "")
+        if more == ")" || (more.starts_with(", position=") && more.ends_with(")")) {
+            return .Some("open_console ${text}%f")
+        }
+    }
+    .None
+}
+
+/// `fm.ui.AREA.NAME(ARGS)` gives `AREA_NAME ARGS`.
+fn ui_call(expr: str, area: str) -> Option<str> {
+    let head = "fm.ui.$area."
+    if !expr.starts_with(head) { return .None }
+    let (name, args) = split_once(expr.replace(head, ""), "(") ?? return .None
+    if name.is_empty() || name.contains(" ") || name.contains(".") || !args.ends_with(")") { return .None }
+    let arg = args.replace(")", "").trim()
+    if arg.is_empty() { return .Some("${area}_$name") }
+    .Some("${area}_$name $arg")
+}
+
+/// `for arg in "CHARS": cmd("TEMPLATE".format(arg))` gives one map line per character.
+fn expand_for(expr: str) -> Option<Vec<str>> {
+    let head = "for arg in \""
+    if !expr.starts_with(head) { return .None }
+    let (chars, rest) = split_once(expr.replace(head, ""), "\": cmd(\"") ?? return .None
+    let (template, tail) = split_once(rest, "\".format(arg))") ?? return .None
+    if !tail.is_empty() { return .None }
+    let out: Vec<str> = []
+    for i in 0..chars.len() {
+        let c = chars[i..i + 1].clone()
+        out.push(template.replace("{0}", c))
+    }
+    .Some(out)
 }

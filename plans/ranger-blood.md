@@ -140,7 +140,7 @@ pub struct Column { path: str, entries: Vec<Entry>, cursor: u64 = 0, top: u64 = 
 pub struct Tab { path: str, back: Vec<str>, forward: Vec<str> }
 pub struct Browser {
     tabs: Vec<Tab>, tab: u64, closed: Vec<str>, columns: Map<str, Column>, marked: Set<str>, tagged: Map<str, str>
-    buffer: Vec<str>, cut: bool, visual: Option<u64>, search: str, options: ListOptions, view: ViewMode, linemode: str
+    buffer: Vec<str>, cut: bool, visual: Option<u64>, visual_reverse: bool, search: str, options: ListOptions, view: ViewMode, linemode: str
 }
 ```
 

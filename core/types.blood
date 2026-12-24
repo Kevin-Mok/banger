@@ -112,7 +112,10 @@ pub struct Browser {
     tagged: Map<str, str>
     buffer: Vec<str> = []
     cut: bool = false
+    /// The row where visual mode started. Rows from here to the cursor count as marked.
     visual: Option<u64> = .None
+    /// Visual mode that removes marks instead (`uV`).
+    visual_reverse: bool = false
     search: str = ""
     options: ListOptions
     view: ViewMode = .Columns

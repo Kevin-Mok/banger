@@ -13,6 +13,162 @@ pub struct OpenContext { has: Set<str>, x11: bool, terminal: bool }
 @derive(Eq, Show)
 pub struct Choice { command: str, label: str = "", flags: str = "" }
 
-pub fn parse_rifle(_text: str) -> Vec<Rule> { [] }
+/// What a rule is matched against. Built once per `choose` call.
+struct Subject { path: str, base: str, ext: str, mime: str }
 
-pub fn choose(_rules: Vec<Rule>, _path: str, _mime: str, _c: OpenContext) -> Vec<Choice> { [] }
+/// Condition names that `parse_rifle` accepts. Any other name drops its rule.
+fn known_name(name: str) -> bool {
+    name == "ext" || name == "name" || name == "mime" || name == "path" || name == "has"
+        || name == "terminal" || name == "X" || name == "label" || name == "flag" || name == "number" || name == "else"
+}
+
+/// Compiles a regular expression, or `None` when the regex package refuses it.
+fn compile(pattern: str) -> Option<regex.Matcher> {
+    try { Option.Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?) } catch { regex.Refused { .. } => Option.None }
+}
+
+fn regex_hit(pattern: str, text: str) -> bool {
+    match compile(pattern) {
+        Option.Some(m) => regex.is_match(m, text),
+        Option.None => false,
+    }
+}
+
+fn index_of(s: str, needle: str) -> Option<u64> {
+    try { Option.Some(s.find(needle)?) } catch { NotFound { .. } => Option.None }
+}
+
+fn parse_condition(text: str) -> Option<Condition> {
+    let s = text.trim()
+    let negate = s.starts_with("!")
+    let body = if negate { s[1..s.len()].trim() } else { s }
+    let words = body.split_whitespace()
+    if words.is_empty() {
+        return Option.None
+    }
+    let name = words[0].clone()
+    if !known_name(name) {
+        return Option.None
+    }
+    let arg = (body.strip_prefix(name) ?? "").trim()
+    Option.Some(Condition { negate: negate, name: name, arg: arg })
+}
+
+/// Reads `conditions = command` lines. Blank lines, `#` comments and lines that cannot be read are skipped.
+pub fn parse_rifle(text: str) -> Vec<Rule> {
+    let rules: Vec<Rule> = Vec.new()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let .Some(eq) = index_of(line, "=") else { continue }
+        let command = line[eq + 1..line.len()].trim()
+        if command.is_empty() {
+            continue
+        }
+        let conditions: Vec<Condition> = Vec.new()
+        let ok = true
+        let head = line[0..eq].clone()
+        for part in head.split(",") {
+            match parse_condition(part) {
+                Option.Some(c) => conditions.push(c),
+                Option.None => ok = false,
+            }
+        }
+        if ok && !conditions.is_empty() {
+            rules.push(Rule { conditions: conditions, command: command })
+        }
+    }
+    rules
+}
+
+fn basename(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+fn extension(base: str) -> str {
+    let parts = base.split(".")
+    if parts.len() < 2 || (base.starts_with(".") && parts.len() == 2) {
+        return ""
+    }
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether the condition holds, after applying its `!`. `label`, `flag` and `else` are not tested here.
+fn holds(k: Condition, s: Subject, c: OpenContext) -> bool {
+    let raw = if k.name == "ext" {
+        regex_hit(k.arg, s.ext)
+    } else if k.name == "name" {
+        regex_hit(k.arg, s.base)
+    } else if k.name == "mime" {
+        regex_hit(k.arg, s.mime)
+    } else if k.name == "path" {
+        regex_hit(k.arg, s.path)
+    } else if k.name == "has" {
+        c.has.contains(k.arg)
+    } else if k.name == "terminal" {
+        c.terminal
+    } else if k.name == "X" {
+        c.x11
+    } else if k.name == "number" {
+        // `choose` opens one path, so only `number 1` can hold.
+        (std.text.parse_u64(k.arg) ?? 0) == 1
+    } else {
+        false
+    }
+    if k.negate { !raw } else { raw }
+}
+
+fn has_else(r: Rule) -> bool {
+    for k in r.conditions {
+        if k.name == "else" {
+            return true
+        }
+    }
+    false
+}
+
+/// The choice this rule gives, or `None` when one of its conditions fails.
+fn rule_choice(r: Rule, s: Subject, c: OpenContext) -> Option<Choice> {
+    let label = ""
+    let flags = ""
+    let ok = true
+    for k in r.conditions {
+        if k.name == "label" {
+            label = k.arg.clone()
+        } else if k.name == "flag" {
+            flags = k.arg.clone()
+        } else if k.name != "else" && !holds(k, s, c) {
+            ok = false
+        }
+    }
+    if !ok {
+        return Option.None
+    }
+    Option.Some(Choice { command: r.command.clone(), label: label, flags: flags })
+}
+
+fn add_matches(mut out: Vec<Choice>, rules: Vec<Rule>, want_else: bool, s: Subject, c: OpenContext) {
+    for r in rules {
+        if has_else(r) == want_else {
+            match rule_choice(r, s, c) {
+                Option.Some(ch) => out.push(ch),
+                Option.None => {}
+            }
+        }
+    }
+}
+
+/// Every rule whose conditions hold, in file order. An `else` rule is used only when no other rule matched.
+pub fn choose(rules: Vec<Rule>, path: str, mime: str, c: OpenContext) -> Vec<Choice> {
+    let base = basename(path)
+    let s = Subject { path: path.clone(), base: base.clone(), ext: extension(base), mime: mime.clone() }
+    let found: Vec<Choice> = Vec.new()
+    add_matches(mut found, rules, false, s, c)
+    if found.is_empty() {
+        add_matches(mut found, rules, true, s, c)
+    }
+    found
+}

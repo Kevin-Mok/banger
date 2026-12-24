@@ -1,0 +1,111 @@
+namespace rbcore
+
+fn ctx(programs: Vec<str>, terminal: bool) -> OpenContext {
+    let has = Set.new()
+    for p in programs {
+        let _ = has.insert(p.clone())
+    }
+    OpenContext { has: has, x11: true, terminal: terminal }
+}
+
+fn pick(text: str, path: str, mime: str, c: OpenContext) -> Vec<Choice> {
+    choose(parse_rifle(text), path, mime, c)
+}
+
+test "ext matches the extension only" {
+    let r = pick(r#"ext py = python -- "$1""#, "/home/a/run.py", "", ctx(Vec.new(), false))
+    assert r.len() == 1 && r[0].command == r#"python -- "$1""#
+    assert pick(r#"ext py = python -- "$1""#, "/home/a/pyrun", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "name matches a regular expression against the base name" {
+    let rule = r#"name ^Makefile$ = make"#
+    assert pick(rule, "/src/Makefile", "", ctx(Vec.new(), false)).len() == 1
+    assert pick(rule, "/src/Makefile.bak", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "mime matches the MIME type" {
+    let rule = "mime ^image/png$ = viewer"
+    assert pick(rule, "/a/pic.bin", "image/png", ctx(Vec.new(), false))[0].command == "viewer"
+    assert pick(rule, "/a/pic.bin", "image/jpeg", ctx(Vec.new(), false)).len() == 0
+}
+
+test "path matches the full path" {
+    let rule = "path ^/home/ = homecmd"
+    assert pick(rule, "/home/a/x", "", ctx(Vec.new(), false)).len() == 1
+    assert pick(rule, "/srv/a/x", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "has needs the program in the context" {
+    let rule = "has feh = feh"
+    assert pick(rule, "/a/x.png", "", ctx(["feh"], false)).len() == 1
+    assert pick(rule, "/a/x.png", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "terminal and !terminal depend on the context" {
+    assert pick("terminal = nvim", "/a/x", "", ctx(Vec.new(), true)).len() == 1
+    assert pick("terminal = nvim", "/a/x", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("!terminal = gui", "/a/x", "", ctx(Vec.new(), false))[0].command == "gui"
+}
+
+test "negation flips an extension condition" {
+    let rule = "!ext txt = other"
+    assert pick(rule, "/a/a.md", "", ctx(Vec.new(), false)).len() == 1
+    assert pick(rule, "/a/a.txt", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "every matching rule is returned in file order" {
+    let text = "ext md = first\nname ^a = second\next txt = third"
+    let r = pick(text, "/a/a.md", "", ctx(Vec.new(), false))
+    assert r.len() == 2 && r[0].command == "first" && r[1].command == "second"
+}
+
+test "else applies only when no other rule matched" {
+    let text = "else = fallback\next py = python"
+    let hit = pick(text, "/a/a.py", "", ctx(Vec.new(), false))
+    assert hit.len() == 1 && hit[0].command == "python"
+    let miss = pick(text, "/a/a.bin", "", ctx(Vec.new(), false))
+    assert miss.len() == 1 && miss[0].command == "fallback"
+}
+
+test "label and flag are carried to the choice and the editor stays unexpanded" {
+    let r = pick(r#"label editor, flag f, ext txt = $EDITOR -- "$@""#, "/a/a.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 1
+    assert r[0].label == "editor" && r[0].flags == "f"
+    assert r[0].command == r#"$EDITOR -- "$@""#
+}
+
+test "number 1 matches a single file and bad lines are skipped" {
+    let text = "# comment\n\nno equals here\nnumber 2, ext txt = two\nnumber 1, ext txt = one"
+    let r = pick(text, "/a/a.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 1 && r[0].command == "one"
+}
+
+test "an unknown condition drops only its own rule" {
+    let text = "bogus x = no\next txt = yes"
+    let r = pick(text, "/a/a.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 1 && r[0].command == "yes"
+}
+
+test "a regular expression that is refused does not match and does not crash" {
+    let text = "name [ = broken\next txt = ok"
+    let r = pick(text, "/a/[.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 1 && r[0].command == "ok"
+    assert pick("name (?P<x = broken", "/a/x", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "a hostile file name never reaches the command text" {
+    let path = "/a/x'; rm -rf ~; echo '.txt"
+    let r = pick(r#"ext txt = viewer -- "$@""#, path, "", ctx(Vec.new(), false))
+    assert r.len() == 1
+    assert r[0].command == r#"viewer -- "$@""#
+    assert !r[0].command.contains("rm -rf")
+}
+
+test "X matches only when X11 is available" {
+    let on = OpenContext { has: Set.new(), x11: true, terminal: false }
+    let off = OpenContext { has: Set.new(), x11: false, terminal: false }
+    assert pick("X, ext txt = gui", "/a/a.txt", "", on).len() == 1
+    assert pick("X, ext txt = gui", "/a/a.txt", "", off).len() == 0
+    assert pick("!X, ext txt = tty", "/a/a.txt", "", off)[0].command == "tty"
+}

@@ -9,9 +9,9 @@ test "df rows give drives with free bytes" {
 }
 
 test "df keeps spaces in a mount point" {
-    let v = parse_df("/media/kevin/My Disk  ext4  123\n")
+    let v = parse_df("/media/sam/My Disk  ext4  123\n")
     assert v.len() == 1
-    assert v[0].path == "/media/kevin/My Disk"
+    assert v[0].path == "/media/sam/My Disk"
     assert v[0].free == .Some(123)
 }
 
@@ -34,9 +34,9 @@ test "percent decoding" {
 }
 
 test "gtk bookmarks: file URIs, optional label, other schemes skipped" {
-    let v = parse_gtk("file:///home/kevin/My%20Docs Docs\nfile:///tmp\nsmb://host/share x\n\n")
+    let v = parse_gtk("file:///home/sam/My%20Docs Docs\nfile:///tmp\nsmb://host/share x\n\n")
     assert v.len() == 2
-    assert v[0].path == "/home/kevin/My Docs"
+    assert v[0].path == "/home/sam/My Docs"
     assert v[0].label == "Docs"
     assert v[0].group == "Favorites"
     assert v[1].path == "/tmp"
@@ -112,5 +112,15 @@ test "save_mark creates the folder when it is missing" {
         defer { tmp.close() ?? () }
         save_mark(tmp.path(), "q", .Some("/q"))?
         assert load_marks(tmp.path()).lookup("q") == .Some("/q")
+    }
+}
+
+test "save_mark refuses a path that would add lines to the file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        defer { tmp.close() ?? () }
+        save_mark(tmp.path(), "a", .Some("/x"))?
+        assert (try save_mark(tmp.path(), "b", .Some("/evil\nz:/etc"))).ok() is .None
+        assert load_marks(tmp.path()).len() == 1
     }
 }

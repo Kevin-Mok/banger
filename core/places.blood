@@ -26,6 +26,8 @@ pub fn load_marks(home: str) -> Map<str, str> needs { std.sys.Fs } {
 /// Sets or, with `None`, removes one bookmark.
 pub fn save_mark(home: str, key: str, path: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = ranger_file(home)
+    // A folder name may contain a newline, which would add lines of its own to the file.
+    if "$key${path ?? ""}".contains("\n") { fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: file.clone() } }
     let text = if std.sys.Fs.exists(file)? {
         try { std.sys.Fs.read_text(file)? } catch { std.Malformed { .. } => fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: file.clone() }, _ => ? }
     } else { "" }
@@ -57,21 +59,21 @@ pub fn save_mark(home: str, key: str, path: Option<str>) needs { std.sys.Fs } fa
 }
 
 /// Lines of GTK's bookmarks: `file://` URIs, percent-encoded, with an optional label after a space.
-pub fn parse_gtk(text: str) -> Vec<Place> {
+fn parse_gtk(text: str) -> Vec<Place> {
     let v: Vec<Place> = Vec.new()
     add_gtk(mut v, text)
     v
 }
 
 /// `df --output=target,fstype,avail -B1` output. Pseudo file systems are left out.
-pub fn parse_df(out: str) -> Vec<Place> {
+fn parse_df(out: str) -> Vec<Place> {
     let v: Vec<Place> = Vec.new()
     add_df(mut v, out)
     v
 }
 
 /// Decodes `%XX` escapes. Invalid escapes stay as typed.
-pub fn percent_decode(s: str) -> str {
+fn percent_decode(s: str) -> str {
     let b = std.bytes.Bytes.new()
     let i = 0
     while i < s.len() {

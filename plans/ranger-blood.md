@@ -197,8 +197,8 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 - Tests (16): both ends of the list, empty folder, cursor memory per folder, leaving selects the child, visual range both ways, closing the last tab, reload after delete.
 
 **`file-ops`**: change files safely. File `core/ops.blood`. Commit `feat(core): add file operations`.
-- `pub struct Progress { done: u64, total: u64, path: str }`, `pub fn run_op(op: Op, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }` (returns the paths it created)
-- Never overwrites unless `overwrite` is set. A move across drives copies, checks size, then removes the source. A cancelled copy removes its partial file. Refuses to paste a folder into itself. Trash runs `gio trash --`. Conflict names follow `docs/ranger-behavior.md`.
+- `pub struct Progress { done: u64, total: u64, path: str }`, `pub fn run_op(op: Op, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError }` (returns the paths it created)
+- Never overwrites unless `overwrite` is set. A move across drives copies, checks size, then removes the source. A cancelled copy removes its partial file. Refuses to paste a folder into itself. Trash runs `gio trash --`. `append` only means "queue it", which the app does, so `run_op` ignores it. Chmod reads the mode, applies `clear` then `set`, and runs `chmod OCTAL -- PATH`. Conflict names follow `docs/ranger-behavior.md`.
 - Tests (16, in `TempDir`): every op, name conflicts, copy into itself, symlink kept as a link, mode kept, cancel leaves no partial file, a source is never removed after a failed copy.
 
 **`icon-map`**: icons for folders and file types. File `core/icons.blood`. Commit `feat(core): add file icons`.

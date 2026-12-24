@@ -9,6 +9,7 @@ only=0
 case "${1:-}" in -h|--help) usage; exit 0 ;; --check-only) only=1; shift ;; esac
 [ $# -ge 3 ] || { usage >&2; exit 2; }
 card=$1 file=$2 min=$3; shift 3
+start=$PWD
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 tree=$root/.worktrees/ranger-blood-$card branch=ranger-blood-$card
 no() { echo "REFUSED $card: $1" >&2; exit 1; }
@@ -25,5 +26,6 @@ bad=$(git diff --name-only "main...$branch" | grep -vxF "$allowed" || true)
 git merge -q --ff-only "$branch"
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$root/scripts/cc"
 blood check && blood test 2>&1 | tail -5 || no "MERGED, but the full tests fail on main"
-git worktree remove "$tree" && git branch -qd "$branch"
+# Never delete the folder the caller stands in.
+case "$start/" in "$tree"/*) echo "kept $tree: you are in it" ;; *) git worktree remove "$tree" && git branch -qd "$branch" ;; esac
 echo "MERGED $card $(git log -1 --format='%h %s')"

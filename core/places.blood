@@ -5,12 +5,163 @@ namespace rbcore
 @derive(Eq, Show)
 pub struct Place { label: str, path: str, group: str, free: Option<u64> = .None }
 
-pub fn load_places(_home: str) -> Vec<Place> needs { std.sys.Fs, std.sys.Process } { [] }
+/// Favorites from GTK's bookmarks, then ranger's, then Devices with free space.
+pub fn load_places(home: str) -> Vec<Place> needs { std.sys.Fs, std.sys.Process } {
+    let v: Vec<Place> = Vec.new()
+    add_gtk(mut v, read_or_empty("$home/.config/gtk-3.0/bookmarks"))
+    add_ranger(mut v, read_or_empty(ranger_file(home)))
+    add_drives(mut v)
+    v
+}
 
 /// Ranger's bookmarks: one key, one folder.
-pub fn load_marks(_home: str) -> Map<str, str> needs { std.sys.Fs } { Map.new() }
+pub fn load_marks(home: str) -> Map<str, str> needs { std.sys.Fs } {
+    let m = Map.new()
+    for pair in ranger_pairs(read_or_empty(ranger_file(home))) {
+        m.insert(pair.0.clone(), pair.1.clone())
+    }
+    m
+}
 
 /// Sets or, with `None`, removes one bookmark.
-pub fn save_mark(home: str, _key: str, _path: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.exists(home)?
+pub fn save_mark(home: str, key: str, path: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = ranger_file(home)
+    let text = if std.sys.Fs.exists(file)? {
+        try { std.sys.Fs.read_text(file)? } catch { std.Malformed { .. } => fail std.sys.IoError { kind: std.sys.IoKind.Invalid, path: file.clone() }, _ => ? }
+    } else { "" }
+    let out = ""
+    let done = false
+    for line in text.lines() {
+        let .Some((k, _)) = split_on(line, 58) else {
+            out.push(line)
+            out.push("\n")
+            continue
+        }
+        if k != key {
+            out.push(line)
+            out.push("\n")
+        } else if !done {
+            if path is .Some(p) {
+                out.push("$key:$p\n")
+            }
+            done = true
+        }
+    }
+    if !done {
+        if path is .Some(p) {
+            out.push("$key:$p\n")
+        }
+    }
+    std.sys.Fs.make_dir_all("$home/.local/share/ranger")?
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(out).view_of())?
+}
+
+/// Lines of GTK's bookmarks: `file://` URIs, percent-encoded, with an optional label after a space.
+pub fn parse_gtk(text: str) -> Vec<Place> {
+    let v: Vec<Place> = Vec.new()
+    add_gtk(mut v, text)
+    v
+}
+
+/// `df --output=target,fstype,avail -B1` output. Pseudo file systems are left out.
+pub fn parse_df(out: str) -> Vec<Place> {
+    let v: Vec<Place> = Vec.new()
+    add_df(mut v, out)
+    v
+}
+
+/// Decodes `%XX` escapes. Invalid escapes stay as typed.
+pub fn percent_decode(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 37 && i + 2 < s.len() && hex_value(s.byte(i + 1)) < 16 && hex_value(s.byte(i + 2)) < 16 {
+            b.push_byte(hex_value(s.byte(i + 1)) * 16 + hex_value(s.byte(i + 2)))
+            i = i + 3
+        } else {
+            b.push_byte(c)
+            i = i + 1
+        }
+    }
+    b.to_str() ?? s.clone()
+}
+
+fn hex_value(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { 255 }
+}
+
+fn ranger_file(home: str) -> str { "$home/.local/share/ranger/bookmarks" }
+
+/// A missing or unreadable file reads as empty.
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// Splits at the first `sep` byte. `None` when there is none.
+fn split_on(s: str, sep: u8) -> Option<(str, str)> {
+    let i = 0
+    while i < s.len() && s.byte(i) != sep { i = i + 1 }
+    if i == s.len() { return .None }
+    .Some((s[0..i].clone().trim(), s[i + 1..s.len()].clone().trim()))
+}
+
+fn ranger_pairs(text: str) -> Vec<(str, str)> {
+    let v: Vec<(str, str)> = Vec.new()
+    for line in text.lines() {
+        if split_on(line, 58) is .Some((k, p)) {
+            if k.len() > 0 && p.len() > 0 { v.push((k, p)) }
+        }
+    }
+    v
+}
+
+fn add_ranger(mut v: Vec<Place>, text: str) {
+    for pair in ranger_pairs(text) {
+        v.push(Place { label: pair.1.clone(), path: pair.1.clone(), group: "Favorites" })
+    }
+}
+
+fn add_gtk(mut v: Vec<Place>, text: str) {
+    for line in text.lines() {
+        let row = line.trim()
+        if !row.starts_with("file://") { continue }
+        let (uri, label) = split_on(row, 32) ?? (row, "")
+        let path = percent_decode(uri[7..uri.len()].clone())
+        let name = if label.is_empty() { path.clone() } else { label }
+        v.push(Place { label: name, path, group: "Favorites" })
+    }
+}
+
+fn add_df(mut v: Vec<Place>, out: str) {
+    for line in out.lines() {
+        let Some((rest, avail)) = split_last(line.trim()) else { continue }
+        let Some((target, fstype)) = split_last(rest) else { continue }
+        let Some(free) = (try std.num.parse_u64(avail)).ok() else { continue }
+        if is_pseudo(fstype, target) { continue }
+        v.push(Place { label: target.clone(), path: target, group: "Devices", free: .Some(free) })
+    }
+}
+
+fn is_pseudo(fstype: str, target: str) -> bool {
+    fstype == "tmpfs" || fstype == "devtmpfs" || fstype == "squashfs" || fstype == "overlay"
+        || fstype == "efivarfs" || target == "/boot/efi"
+}
+
+/// Splits off the last space-separated word. Padding around the word is trimmed.
+fn split_last(s: str) -> Option<(str, str)> {
+    let t = s.trim()
+    let i = t.len()
+    while i > 0 && t.byte(i - 1) != 32 { i = i - 1 }
+    if i == 0 { return .None }
+    .Some((t[0..i].clone().trim(), t[i..t.len()].clone()))
+}
+
+fn add_drives(mut v: Vec<Place>) needs { std.sys.Process } {
+    let cmd = std.sys.command("df")
+    std.sys.arg(mut cmd, "--output=target,fstype,avail")
+    std.sys.arg(mut cmd, "-B1")
+    std.sys.timeout(mut cmd, 1000000000)
+    let .Some(run) = (try std.sys.Process.run(cmd)).ok() else { return }
+    add_df(mut v, run.stdout)
 }

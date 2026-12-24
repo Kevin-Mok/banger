@@ -1,0 +1,116 @@
+namespace rbcore
+
+test "df rows give drives with free bytes" {
+    let v = parse_df("Mounted on Type Avail\n/ ext4 1000\n")
+    assert v.len() == 1
+    assert v[0].path == "/"
+    assert v[0].group == "Devices"
+    assert v[0].free == .Some(1000)
+}
+
+test "df keeps spaces in a mount point" {
+    let v = parse_df("/media/kevin/My Disk  ext4  123\n")
+    assert v.len() == 1
+    assert v[0].path == "/media/kevin/My Disk"
+    assert v[0].free == .Some(123)
+}
+
+test "df leaves out pseudo file systems and the EFI partition" {
+    let text = "/ ext4 5\n/run tmpfs 1\n/dev devtmpfs 2\n/snap/core squashfs 3\n/var/x overlay 4\n/sys/firmware/efi/efivars efivarfs 5\n/boot/efi vfat 6\n"
+    let v = parse_df(text)
+    assert v.len() == 1
+    assert v[0].path == "/"
+}
+
+test "df skips lines it cannot read" {
+    assert parse_df("").len() == 0
+    assert parse_df("hello\n/x ext4 abc\n").len() == 0
+}
+
+test "percent decoding" {
+    assert percent_decode("a%20b%2Fc") == "a b/c"
+    assert percent_decode("100%zz") == "100%zz"
+    assert percent_decode("%C3%A9") == "é"
+}
+
+test "gtk bookmarks: file URIs, optional label, other schemes skipped" {
+    let v = parse_gtk("file:///home/kevin/My%20Docs Docs\nfile:///tmp\nsmb://host/share x\n\n")
+    assert v.len() == 2
+    assert v[0].path == "/home/kevin/My Docs"
+    assert v[0].label == "Docs"
+    assert v[0].group == "Favorites"
+    assert v[1].path == "/tmp"
+    assert v[1].label == "/tmp"
+}
+
+test "load_places lists gtk bookmarks, then ranger bookmarks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-places")?
+        defer { tmp.close() ?? () }
+        std.sys.Fs.make_dir_all("${tmp.path()}/.config/gtk-3.0")?
+        std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
+        std.sys.write_text("${tmp.path()}/.config/gtk-3.0/bookmarks", "file:///srv/data\n")?
+        std.sys.write_text("${tmp.path()}/.local/share/ranger/bookmarks", "w:/var/www\n")?
+        // Favorites come first, so drives from this machine do not matter here.
+        let all = load_places(tmp.path())
+        assert all.len() >= 2
+        assert all[0].group == "Favorites"
+        assert all[0].path == "/srv/data"
+        assert all[1].group == "Favorites"
+        assert all[1].path == "/var/www"
+    }
+}
+
+test "load_places without bookmark files gives no favorites" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-places")?
+        defer { tmp.close() ?? () }
+        assert favorites(load_places(tmp.path())) == 0
+        assert load_marks(tmp.path()).len() == 0
+    }
+}
+
+fn favorites(v: Vec<Place>) -> u64 {
+    let n: u64 = 0
+    for i in 0..v.len() {
+        if v[i].group == "Favorites" { n += 1 }
+    }
+    n
+}
+
+test "load_marks reads key:path lines" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        defer { tmp.close() ?? () }
+        std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
+        std.sys.write_text("${tmp.path()}/.local/share/ranger/bookmarks", "a:/x\nb:/y z\n")?
+        let m = load_marks(tmp.path())
+        assert m.lookup("a") == .Some("/x")
+        assert m.lookup("b") == .Some("/y z")
+    }
+}
+
+test "save_mark keeps unknown lines and their order" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        defer { tmp.close() ?? () }
+        std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
+        let file = "${tmp.path()}/.local/share/ranger/bookmarks"
+        std.sys.write_text(file, "# mine\na:/x\nnoise\nb:/y\n")?
+        save_mark(tmp.path(), "a", .Some("/z"))?
+        assert std.sys.Fs.read_text(file)? == "# mine\na:/z\nnoise\nb:/y\n"
+        save_mark(tmp.path(), "b", .None)?
+        assert std.sys.Fs.read_text(file)? == "# mine\na:/z\nnoise\n"
+        save_mark(tmp.path(), "c", .Some("/new"))?
+        assert std.sys.Fs.read_text(file)? == "# mine\na:/z\nnoise\nc:/new\n"
+    }
+}
+
+test "save_mark creates the folder when it is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        defer { tmp.close() ?? () }
+        save_mark(tmp.path(), "q", .Some("/q"))?
+        assert load_marks(tmp.path()).lookup("q") == .Some("/q")
+    }
+}

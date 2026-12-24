@@ -209,7 +209,7 @@ priv fn table_icon(table: [(str, Icon)], key: str) -> Option<Icon> {
 }
 
 /// The last dotted segment of a lowercased name, or "" when it has no dot.
-priv fn extension(lower: str) -> str {
+priv fn icon_ext(lower: str) -> str {
     if !lower.contains(".") { return "" }
     let parts: Vec<str> = lower.split(".")
     parts[parts.len() - 1u64].clone()
@@ -221,7 +221,7 @@ pub fn icon_for(name: str, kind: Kind) -> Icon {
     let lower: str = std.text.ascii_lower_str(name)
     if kind is .Dir { return table_icon(DIR_TABLE, lower) ?? I_FOLDER }
     if table_icon(NAME_TABLE, lower) is .Some(icon) { return icon }
-    let ext: str = extension(lower)
+    let ext: str = icon_ext(lower)
     if ext == "" { return I_FILE }
     table_icon(EXT_TABLE, ext) ?? I_FILE
 }

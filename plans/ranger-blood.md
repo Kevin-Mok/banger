@@ -376,3 +376,20 @@ Adopt **latency budget** first: it turns "nice and fast" into something the swar
 - [ ] Wave 2: `places`, `console-line`, `kitty-images`, `tui-view`, `gui-images`, `gui-sidebar`, `gui-columns`, `gui-grid`, `gui-inspector`
 - [ ] Wave 3: `command-dispatch`, `preview-loader`, `tui-app`, `gui-app`
 - [ ] Wave 4: `bench`, `install-docs`, `key-parity`, `blood-tui` tested and admitted
+
+### State on 2026-12-24 18:00 (stopped by Kevin)
+
+Merged: `places`, `console-line`, `command-parser`, `kitty-images`. The rest of wave 1 is on `ranger-blood-CARD` branches, unmerged. No retry below has landed.
+
+| Card | Left to do |
+|---|---|
+| `icon-map`, `key-engine`, `rc-config` | Last commit is unchecked: run the done-check, then merge |
+| `opener-rules` | Retry done and passed its own check: read the diff, then merge |
+| `browser-state` | Selection is per folder; visual range counts live and `uV` unmarks; end visual mode on every folder or tab change (crash); `leave` selects the child; `move_to` keeps `top`, views call `scroll_top`; reload keeps `top` and drops marks of missing files |
+| `file-ops` | `overwrite` fails when the target is missing; use `lstat`, not `exists`; keep dates and modes (`cp -a --attributes-only -T`); temp files 0600; `sync -f` before removing a source; copy-and-remove only on EXDEV; short temp names |
+| `dir-listing` | Size and all dates: largest or newest first; atime and random sorts; never open link targets; one bad entry must not fail the folder; `hidden_re` alone decides; `2 K`, `1.5 K`, `100 K` |
+| `thumb-store` | `png_text_int` crashes on non-digits; HEIC, video, PDF missing; test rotation; shrink before turning; symlinks use the target's date |
+| `text-preview` | Files over 2 MiB fail; tabs are dropped; long numbers in escape codes crash; `#!` files use `bat` |
+
+Bootstrap gaps: `tests/fixtures/` and `bmd` in `~/.local/bin`.
+For `command-dispatch`: `console_NAME ARGS` goes to `Console.apply` as `NAME ARGS`; also `taskview_NAME`, `bulkrename_or_rename`; `mark_files toggle=True` moves the cursor down one.

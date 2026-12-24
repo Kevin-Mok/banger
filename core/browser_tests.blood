@@ -1,0 +1,348 @@
+namespace rbcore
+
+// Helpers. Everything is in memory: no test here touches the disk.
+
+fn tb_entry(name: str, dir: bool) -> Entry {
+    Entry { name: name.clone(), kind: if dir { Kind.Dir } else { Kind.File } }
+}
+
+/// `n` files named f0 .. f{n-1}.
+fn tb_column(path: str, n: u64) -> Column {
+    let v = Vec.new()
+    for i in 0..n { v.push(tb_entry("f${i}", false)) }
+    Column { path: path.clone(), entries: v, loaded: true }
+}
+
+/// Files and folders with the given names; `dirs` says which are folders.
+fn tb_named(path: str, names: Vec<str>, dirs: Vec<bool>, cursor: u64) -> Column {
+    let v = Vec.new()
+    for i in 0..names.len() { v.push(tb_entry(names[i].clone(), dirs[i])) }
+    Column { path: path.clone(), entries: v, cursor: cursor, loaded: true }
+}
+
+fn tb_browser(here: str) -> Browser {
+    Browser.new(here, move ListOptions {})
+}
+
+fn tb_cursor(b: Browser, path: str) -> u64 {
+    match b.columns.get_view(path) {
+        .Some(c) => c.cursor,
+        .None => 999,
+    }
+}
+
+fn tb_top(b: Browser, path: str) -> u64 {
+    match b.columns.get_view(path) {
+        .Some(c) => c.top,
+        .None => 999,
+    }
+}
+
+fn tb_is(o: Option<str>, want: str) -> bool {
+    match o {
+        .Some(s) => s == want,
+        .None => false,
+    }
+}
+
+// Empty folders, limits and scrolling.
+
+test "moving an empty folder never underflows" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 0))
+    b.move_by(-1, 10)
+    b.move_by(3, 10)
+    b.move_to(-1)
+    assert tb_cursor(b, "/t") == 0
+    assert b.selected().is_none()
+}
+
+test "a folder that was never loaded does not crash" {
+    let b = tb_browser("/t")
+    b.move_by(1, 10)
+    b.move_to(0)
+    assert b.enter().is_none()
+    assert b.selection().len() == 0
+}
+
+test "move_by stops at both ends" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 5))
+    b.move_by(99, 10)
+    assert tb_cursor(b, "/t") == 4
+    b.move_by(-99, 10)
+    assert tb_cursor(b, "/t") == 0
+}
+
+test "move_to counts a negative index from the end" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 10))
+    b.move_to(-1)
+    assert tb_cursor(b, "/t") == 9
+    b.move_to(-10)
+    assert tb_cursor(b, "/t") == 0
+    b.move_to(3)
+    assert tb_cursor(b, "/t") == 3
+    b.move_to(50)
+    assert tb_cursor(b, "/t") == 9
+    b.move_to(-50)
+    assert tb_cursor(b, "/t") == 0
+}
+
+test "the scroll keeps 8 rows below the cursor" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(50, 28)
+    assert tb_cursor(b, "/t") == 50
+    assert tb_top(b, "/t") == 31
+}
+
+test "the scroll keeps 8 rows above the cursor" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(50, 28)
+    b.move_by(-30, 28)
+    assert tb_cursor(b, "/t") == 20
+    assert tb_top(b, "/t") == 12
+}
+
+test "the view does not move while the cursor stays inside the margin" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(50, 28)
+    b.move_by(-1, 28)
+    assert tb_cursor(b, "/t") == 49
+    assert tb_top(b, "/t") == 31
+}
+
+test "the cursor reaches the first and last row" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(200, 28)
+    assert tb_cursor(b, "/t") == 99
+    assert tb_top(b, "/t") == 72
+    b.move_by(-200, 28)
+    assert tb_cursor(b, "/t") == 0
+    assert tb_top(b, "/t") == 0
+}
+
+test "a page under 17 rows keeps a margin of 2" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(10, 5)
+    assert tb_cursor(b, "/t") == 10
+    assert tb_top(b, "/t") == 8
+    b.move_by(-10, 5)
+    assert tb_cursor(b, "/t") == 0
+    assert tb_top(b, "/t") == 0
+}
+
+test "a one-row page works" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100))
+    b.move_by(3, 1)
+    assert tb_cursor(b, "/t") == 3
+    assert tb_top(b, "/t") == 3
+    b.move_by(-1, 1)
+    assert tb_cursor(b, "/t") == 2
+    assert tb_top(b, "/t") == 2
+}
+
+test "a 100,000 entry folder moves to the requested row" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 100000))
+    b.move_by(60000, 28)
+    assert tb_cursor(b, "/t") == 60000
+    b.move_to(-1)
+    assert tb_cursor(b, "/t") == 99999
+}
+
+// Selection, folders and history.
+
+test "selected returns the entry under the cursor" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 5))
+    b.move_to(2)
+    assert b.selected().is_some()
+    assert b.selected().unwrap_or(tb_entry("", false)).name == "f2"
+}
+
+test "enter opens a folder and returns its path" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_named("/t", ["a", "d1"], [false, true], 1))
+    assert tb_is(b.enter(), "/t/d1")
+    assert b.here() == "/t/d1"
+}
+
+test "enter on a file returns none and does not move" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_named("/t", ["a", "d1"], [false, true], 0))
+    assert b.enter().is_none()
+    assert b.here() == "/t"
+}
+
+test "leave goes up one folder and stops at the root" {
+    let b = tb_browser("/t/d1")
+    b.leave()
+    assert b.here() == "/t"
+    b.go("/")
+    b.leave()
+    assert b.here() == "/"
+}
+
+test "history goes back and forward and stops at the ends" {
+    let b = tb_browser("/t")
+    b.go("/a")
+    b.go("/b")
+    b.history(-1)
+    assert b.here() == "/a"
+    b.history(-1)
+    assert b.here() == "/t"
+    b.history(1)
+    assert b.here() == "/a"
+    b.history(1)
+    assert b.here() == "/b"
+    b.history(1)
+    assert b.here() == "/b"
+}
+
+test "go clears the forward history" {
+    let b = tb_browser("/t")
+    b.go("/a")
+    b.go("/b")
+    b.history(-1)
+    b.go("/c")
+    b.history(1)
+    assert b.here() == "/c"
+}
+
+// parent_step works on the parent column, so the parent is loaded with the cursor on the open folder.
+
+test "parent_step moves to the next and previous folder of the parent" {
+    let b = tb_browser("/p/d1")
+    b.put_column(move tb_named("/p", ["x", "d1", "y", "d2"], [false, true, false, true], 1))
+    b.parent_step(1)
+    assert b.here() == "/p/d2"
+    assert tb_cursor(b, "/p") == 3
+    b.history(-1)
+    assert b.here() == "/p/d1"
+    b.parent_step(-1)
+    assert b.here() == "/p/d1"
+}
+
+test "parent_step with no folder in that direction changes nothing" {
+    let b = tb_browser("/p/d1")
+    b.put_column(move tb_named("/p", ["d1", "x"], [true, false], 0))
+    b.parent_step(1)
+    assert b.here() == "/p/d1"
+}
+
+test "parent_step with an unloaded parent does nothing" {
+    let b = tb_browser("/p/d1")
+    b.parent_step(1)
+    b.parent_step(-1)
+    assert b.here() == "/p/d1"
+}
+
+// Marks, visual mode and tabs.
+
+test "toggle_mark marks the cursor entry and toggles back" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 3))
+    b.toggle_mark(false)
+    assert b.marked.contains("/t/f0")
+    assert b.selection().len() == 1
+    b.toggle_mark(false)
+    assert !b.marked.contains("/t/f0")
+    assert b.selection() == ["/t/f0"]
+}
+
+test "toggle_mark with all marks every row, then clears them" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 3))
+    b.toggle_mark(true)
+    assert b.marked.len() == 3
+    b.toggle_mark(true)
+    assert b.marked.len() == 0
+}
+
+test "marks survive leaving the folder" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 2))
+    b.toggle_mark(false)
+    b.go("/u")
+    assert b.marked.contains("/t/f0")
+    assert b.selection() == ["/t/f0"]
+}
+
+test "clear_marks empties the marks" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 3))
+    b.toggle_mark(true)
+    b.clear_marks()
+    assert b.marked.len() == 0
+}
+
+test "visual mode marks the range from the anchor to the cursor" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 10))
+    b.move_to(2)
+    b.visual(false)
+    assert b.visual.is_some()
+    b.move_to(5)
+    b.visual(false)
+    assert b.visual.is_none()
+    assert b.marked.len() == 4
+    assert b.marked.contains("/t/f2")
+    assert b.marked.contains("/t/f5")
+    assert !b.marked.contains("/t/f6")
+}
+
+test "tabs open, step, close and restore" {
+    let b = tb_browser("/t")
+    b.tab_open("/a")
+    assert b.here() == "/a"
+    b.tab_step(-1)
+    assert b.here() == "/t"
+    b.tab_close()
+    assert b.tabs.len() == 1
+    assert b.here() == "/a"
+    b.tab_restore()
+    assert b.tabs.len() == 2
+    assert b.here() == "/t"
+}
+
+test "tab_close keeps the last tab open" {
+    let b = tb_browser("/t")
+    b.tab_close()
+    assert b.tabs.len() == 1
+    assert b.here() == "/t"
+}
+
+test "find_next wraps around and reports no match" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 5))
+    assert b.find_next("f3", true)
+    assert tb_cursor(b, "/t") == 3
+    assert b.find_next("f1", true)
+    assert tb_cursor(b, "/t") == 1
+    assert !b.find_next("zz", true)
+    assert tb_cursor(b, "/t") == 1
+}
+
+// Reloading a folder keeps the cursor on the same name.
+
+test "put_column keeps the cursor on the same name" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_column("/t", 3))
+    b.move_to(1)
+    b.put_column(move tb_named("/t", ["f0", "x", "f1", "f2"], [false, false, false, false], 0))
+    assert tb_cursor(b, "/t") == 2
+}
+
+test "put_column moves to the nearest row when the name is gone" {
+    let b = tb_browser("/t")
+    b.put_column(move tb_named("/t", ["a", "b", "c", "d"], [false, false, false, false], 3))
+    b.put_column(move tb_named("/t", ["a", "b"], [false, false], 0))
+    assert tb_cursor(b, "/t") == 1
+}

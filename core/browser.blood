@@ -1,6 +1,46 @@
 /// Movement, marks, tabs and history.
 namespace rbcore
 
+/// Larger steps are clamped so `0 - delta` can never overflow.
+const STEP_LIMIT: i64 = 1099511627776
+
+fn clamp_step(d: i64) -> i64 {
+    if d > STEP_LIMIT { STEP_LIMIT } else if d < 0 - STEP_LIMIT { 0 - STEP_LIMIT } else { d }
+}
+
+/// Rows kept visible beyond the cursor: 8, or less on a short page.
+fn margin_for(page: u64) -> u64 {
+    let half = (page - 1) / 2
+    if half < 8 { half } else { 8 }
+}
+
+/// The scroll top after the cursor moved. `page` 0 means the height is unknown, so the top only
+/// moves up to the cursor.
+fn fit_top(cursor: u64, top: u64, len: u64, page: u64) -> u64 {
+    if len == 0 { return 0 }
+    if page == 0 {
+        return if top > cursor { cursor } else { top }
+    }
+    let m = margin_for(page)
+    let last = len - 1
+    let below = if cursor + m > last { last } else { cursor + m }
+    let lo = if below + 1 > page { below + 1 - page } else { 0 }
+    let hi = if cursor > m { cursor - m } else { 0 }
+    let max_top = if len > page { len - page } else { 0 }
+    let t = top
+    if t > hi { t = hi }
+    if t < lo { t = lo }
+    if t > max_top { t = max_top }
+    t
+}
+
+fn index_of_name(es: [Entry], name: str) -> Option<u64> {
+    for i in 0..es.len() {
+        if es[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
 pub fn Browser.new(path: str, move o: ListOptions) -> Browser {
     Browser { tabs: [Tab { path: path.clone() }], columns: Map.new(), marked: Set.new(), tagged: Map.new(), options: move o }
 }
@@ -8,43 +48,360 @@ pub fn Browser.new(path: str, move o: ListOptions) -> Browser {
 /// The open folder.
 pub fn Browser.here(b: Browser) -> str { b.tabs[b.tab].path.clone() }
 
-pub fn Browser.selected(_b: Browser) -> Option<Entry> { .None }
+/// Rows in the open folder, 0 when it is not loaded.
+fn Browser.here_len(b: Browser) -> u64 {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => c.entries.len(),
+        .None => 0,
+    }
+}
+
+/// The cursor row of the open folder, 0 when it is not loaded.
+fn Browser.cursor_here(b: Browser) -> u64 {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => c.cursor,
+        .None => 0,
+    }
+}
+
+/// Puts the cursor of the folder `key` on `index`, clamped to its rows. `page` 0 scrolls the cursor to the top.
+fn Browser.place_in(mut b: Browser, move key: str, index: u64, page: u64) {
+    match b.columns.remove(key.clone()) {
+        .Some(c) => {
+            let n = c.entries.len()
+            if n > 0 {
+                let at = if index >= n { n - 1 } else { index }
+                let top = if page == 0 { at } else { fit_top(at, c.top, n, page) }
+                let col = Column { cursor: at, top: top, ..c }
+                b.columns.insert(key, col)
+            } else {
+                b.columns.insert(key, c)
+            }
+        }
+        .None => {}
+    }
+}
+
+fn Browser.place(mut b: Browser, index: u64, page: u64) {
+    let key = b.here()
+    b.place_in(move key, index, page)
+}
+
+pub fn Browser.selected(b: Browser) -> Option<Entry> {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => {
+            if c.cursor < c.entries.len() { .Some(c.entries[c.cursor].clone()) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+/// Full path of the row under the cursor.
+fn Browser.path_at_cursor(b: Browser) -> Option<str> {
+    match b.selected() {
+        .Some(e) => .Some(std.path.join(b.here(), e.name)),
+        .None => .None,
+    }
+}
+
+/// Full paths of every row in the open folder.
+fn Browser.entry_paths(b: Browser) -> Vec<str> {
+    let out = Vec.new()
+    let here = b.here()
+    match b.columns.get_view(here.clone()) {
+        .Some(c) => {
+            for e in c.entries { out.push(std.path.join(here, e.name)) }
+        }
+        .None => {}
+    }
+    out
+}
 
 /// Marked paths, or the path under the cursor when nothing is marked.
-pub fn Browser.selection(_b: Browser) -> Vec<str> { [] }
+pub fn Browser.selection(b: Browser) -> Vec<str> {
+    if b.marked.len() > 0 { return b.marked.items() }
+    match b.path_at_cursor() {
+        .Some(p) => [p],
+        .None => [],
+    }
+}
 
 /// `page` is the number of visible rows, which sets the scroll margin.
-pub fn Browser.move_by(mut _b: Browser, _delta: i64, _page: u64) {}
+pub fn Browser.move_by(mut b: Browser, delta: i64, page: u64) {
+    let len = b.here_len()
+    if len == 0 { return }
+    let want = b.cursor_here().to_i64() + clamp_step(delta)
+    let last = (len - 1).to_i64()
+    let at = if want < 0 { 0 } else if want > last { last } else { want }
+    b.place(at.to_u64(), page)
+}
 
 /// Negative counts from the end, so `-1` is the last row.
-pub fn Browser.move_to(mut _b: Browser, _index: i64) {}
+/// shortcut: move_to has no page height, so the scroll top jumps to the cursor; the next move_by fixes the margin.
+pub fn Browser.move_to(mut b: Browser, index: i64) {
+    let len = b.here_len()
+    if len == 0 { return }
+    let last = (len - 1).to_i64()
+    let i = if index < 0 { len.to_i64() + index } else { index }
+    let at = if i < 0 { 0 } else if i > last { last } else { i }
+    b.place(at.to_u64(), 0)
+}
 
 /// Opens the folder under the cursor and returns its path. `None` when it is not a folder.
-pub fn Browser.enter(mut _b: Browser) -> Option<str> { .None }
+pub fn Browser.enter(mut b: Browser) -> Option<str> {
+    match b.selected() {
+        .Some(e) => {
+            if !e.is_dir() { return .None }
+            let p = std.path.join(b.here(), e.name)
+            b.go(p)
+            .Some(p)
+        }
+        .None => .None,
+    }
+}
 
-pub fn Browser.leave(mut _b: Browser) {}
+pub fn Browser.leave(mut b: Browser) {
+    let here = b.here()
+    if here == "/" { return }
+    match try std.path.parent(here) {
+        .Ok(p) => b.go(p),
+        .Err(_) => {}
+    }
+}
 
-pub fn Browser.go(mut _b: Browser, _path: str) {}
+/// Moves to `path`, keeping the old folder in `back`. Clears the forward history.
+pub fn Browser.go(mut b: Browser, path: str) {
+    let t = b.tab
+    let here = b.here()
+    if here == path { return }
+    b.tabs[t].back.push(here)
+    b.tabs[t].forward = []
+    b.tabs[t].path = path.clone()
+}
 
-pub fn Browser.history(mut _b: Browser, _delta: i64) {}
+fn Browser.back_once(mut b: Browser) -> bool {
+    let t = b.tab
+    let n = b.tabs[t].back.len()
+    if n == 0 { return false }
+    match b.tabs[t].back.get_cloned(n - 1) {
+        .Some(p) => {
+            b.tabs[t].back.truncate(n - 1)
+            let here = b.here()
+            b.tabs[t].forward.push(here)
+            b.tabs[t].path = p
+            true
+        }
+        .None => false,
+    }
+}
 
-pub fn Browser.parent_step(mut _b: Browser, _delta: i64) {}
+fn Browser.forward_once(mut b: Browser) -> bool {
+    let t = b.tab
+    let n = b.tabs[t].forward.len()
+    if n == 0 { return false }
+    match b.tabs[t].forward.get_cloned(n - 1) {
+        .Some(p) => {
+            b.tabs[t].forward.truncate(n - 1)
+            let here = b.here()
+            b.tabs[t].back.push(here)
+            b.tabs[t].path = p
+            true
+        }
+        .None => false,
+    }
+}
 
-pub fn Browser.toggle_mark(mut _b: Browser, _all: bool) {}
+/// Negative steps go back, positive steps go forward. Stops at either end.
+pub fn Browser.history(mut b: Browser, delta: i64) {
+    let d = clamp_step(delta)
+    if d < 0 {
+        for _k in 0..(0 - d).to_u64() { if !b.back_once() { return } }
+    } else {
+        for _k in 0..d.to_u64() { if !b.forward_once() { return } }
+    }
+}
 
-pub fn Browser.clear_marks(mut _b: Browser) {}
+/// Index of the nearest folder before or after the cursor in the folder `key`, if any.
+fn Browser.folder_near(b: Browser, key: str, forward: bool) -> Option<u64> {
+    match b.columns.get_view(key) {
+        .Some(c) => {
+            let n = c.entries.len()
+            let cur = c.cursor
+            if n == 0 { return .None }
+            if forward {
+                for i in cur + 1..n {
+                    if c.entries[i].is_dir() { return .Some(i) }
+                }
+            } else {
+                for k in 0..cur {
+                    let i = cur - 1 - k
+                    if c.entries[i].is_dir() { return .Some(i) }
+                }
+            }
+            .None
+        }
+        .None => .None,
+    }
+}
 
-pub fn Browser.visual(mut _b: Browser, _reverse: bool) {}
+/// Moves the parent column's cursor to the next or previous folder beside the open one, then opens it.
+pub fn Browser.parent_step(mut b: Browser, delta: i64) {
+    let here = b.here()
+    if here == "/" || delta == 0 { return }
+    let parent = match try std.path.parent(here) {
+        .Ok(p) => p,
+        .Err(_) => return,
+    }
+    match b.folder_near(parent, delta > 0) {
+        .Some(i) => {
+            let name = match b.columns.get_view(parent.clone()) {
+                .Some(c) => c.entries[i].name.clone(),
+                .None => return,
+            }
+            b.place_in(parent.clone(), i, 0)
+            b.go(std.path.join(parent, name))
+        }
+        .None => {}
+    }
+}
 
-pub fn Browser.tab_open(mut _b: Browser, _path: str) {}
+pub fn Browser.toggle_mark(mut b: Browser, all: bool) {
+    if all {
+        let paths = b.entry_paths()
+        let full = true
+        for p in paths {
+            if !b.marked.contains(p) { full = false }
+        }
+        if full {
+            for p in paths { let _ = b.marked.remove(p) }
+        } else {
+            for p in move paths { let _ = b.marked.insert(p) }
+        }
+        return
+    }
+    match b.path_at_cursor() {
+        .Some(p) => {
+            let gone = b.marked.remove(p.clone())
+            if !gone { let _ = b.marked.insert(p) }
+        }
+        .None => {}
+    }
+}
 
-pub fn Browser.tab_close(mut _b: Browser) {}
+pub fn Browser.clear_marks(mut b: Browser) {
+    b.marked.clear()
+}
 
-pub fn Browser.tab_step(mut _b: Browser, _delta: i64) {}
+/// The first call sets the anchor at the cursor. The second marks every row from the anchor to the cursor, or toggles them when `reverse`.
+pub fn Browser.visual(mut b: Browser, reverse: bool) {
+    if b.visual.is_none() {
+        b.visual = .Some(b.cursor_here())
+        return
+    }
+    let anchor = match b.visual {
+        .Some(a) => a,
+        .None => 0,
+    }
+    b.visual = .None
+    let now = b.cursor_here()
+    let lo = if anchor < now { anchor } else { now }
+    let hi = if anchor < now { now } else { anchor }
+    let here = b.here()
+    for i in lo..hi + 1 {
+        let p = match b.columns.get_view(here) {
+            .Some(c) => std.path.join(here, c.entries[i].name.clone()),
+            .None => return,
+        }
+        if reverse {
+            let gone = b.marked.remove(p.clone())
+            if !gone { let _ = b.marked.insert(p) }
+        } else {
+            let _ = b.marked.insert(p)
+        }
+    }
+}
 
-pub fn Browser.tab_restore(mut _b: Browser) {}
+pub fn Browser.tab_open(mut b: Browser, path: str) {
+    b.tabs.push(Tab { path: path.clone() })
+    b.tab = b.tabs.len() - 1
+}
 
-pub fn Browser.find_next(mut _b: Browser, _text: str, _forward: bool) -> bool { false }
+pub fn Browser.tab_close(mut b: Browser) {
+    if b.tabs.len() <= 1 { return }
+    let idx = b.tab
+    b.closed.push(b.tabs[idx].path.clone())
+    let kept = Vec.new()
+    let i = 0
+    for t in move std.mem.take(mut b.tabs) {
+        if i != idx { kept.push(t) }
+        i = i + 1
+    }
+    b.tabs = kept
+    if b.tab >= b.tabs.len() { b.tab = b.tabs.len() - 1 }
+}
+
+/// Moves to the next or previous tab, wrapping around.
+pub fn Browser.tab_step(mut b: Browser, delta: i64) {
+    let n = b.tabs.len().to_i64()
+    let step = clamp_step(delta) % n
+    b.tab = ((b.tab.to_i64() + step + n) % n).to_u64()
+}
+
+/// Reopens the most recently closed tab.
+pub fn Browser.tab_restore(mut b: Browser) {
+    let n = b.closed.len()
+    if n == 0 { return }
+    match b.closed.get_cloned(n - 1) {
+        .Some(p) => {
+            b.closed.truncate(n - 1)
+            b.tab_open(p)
+        }
+        .None => {}
+    }
+}
+
+/// Whether row `i` of the folder `key` has `text` in its name.
+fn Browser.row_matches(b: Browser, key: str, i: u64, text: str) -> bool {
+    match b.columns.get_view(key) {
+        .Some(c) => c.entries[i].name.contains(text),
+        .None => false,
+    }
+}
+
+/// Moves the cursor to the next (or previous) row whose name contains `text`, wrapping around.
+pub fn Browser.find_next(mut b: Browser, text: str, forward: bool) -> bool {
+    b.search = text.clone()
+    let n = b.here_len()
+    if n == 0 || text.is_empty() { return false }
+    let cur = b.cursor_here()
+    let key = b.here()
+    for k in 1..n + 1 {
+        let i = if forward { (cur + k) % n } else { (cur + n - k) % n }
+        if b.row_matches(key, i, text) {
+            b.place(i, 0)
+            return true
+        }
+    }
+    false
+}
 
 /// Stores a loaded folder. The cursor stays on the same name, or the nearest row if it is gone.
-pub fn Browser.put_column(mut _b: Browser, move _c: Column) {}
+pub fn Browser.put_column(mut b: Browser, move c: Column) {
+    let key = c.path.clone()
+    let n = c.entries.len()
+    let cursor = if n == 0 { 0 } else if c.cursor >= n { n - 1 } else { c.cursor }
+    match b.columns.remove(key.clone()) {
+        .Some(old) => {
+            if old.cursor < old.entries.len() {
+                let name = old.entries[old.cursor].name.clone()
+                cursor = match index_of_name(c.entries.view_of(), name) {
+                    .Some(i) => i,
+                    .None => if n == 0 { 0 } else if old.cursor < n { old.cursor } else { n - 1 },
+                }
+            }
+        }
+        .None => {}
+    }
+    let col = Column { cursor: cursor, top: fit_top(cursor, c.top, n, 0), ..c }
+    b.columns.insert(key, col)
+}

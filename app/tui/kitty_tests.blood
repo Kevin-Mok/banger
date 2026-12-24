@@ -1,0 +1,140 @@
+namespace rb
+
+// Expected bytes are written out by hand from the kitty graphics protocol.
+// base64("/a.png") is "L2EucG5n"; base64("/a") is "L2E=", and so on.
+
+test "send writes one short transmit with the path in base64" {
+    let out = std.bytes.Bytes.new()
+    send(mut out, 7, "/a.png")
+    assert out.to_str()? == "\x1b_Ga=t,f=100,t=f,q=2,i=7;L2EucG5n\x1b\\"
+}
+
+test "send splits a payload over 4096 base64 bytes into m=1 and m=0 chunks" {
+    // 3075 bytes of "a" make 4100 base64 bytes: 1024 groups of "YWFh", then one more.
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..3075 { raw.push_byte(97) }
+    let path = raw.to_str()?
+    let out = std.bytes.Bytes.new()
+    send(mut out, 7, path)
+    let want = "\x1b_Ga=t,f=100,t=f,q=2,i=7,m=1;"
+    for _ in 0..1024 { want.push("YWFh") }
+    want.push("\x1b\\\x1b_Gm=0;YWFh\x1b\\")
+    assert out.to_str()? == want
+}
+
+test "send with exactly 4096 base64 bytes sends one chunk without m" {
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..3072 { raw.push_byte(97) }
+    let path = raw.to_str()?
+    let out = std.bytes.Bytes.new()
+    send(mut out, 7, path)
+    let want = "\x1b_Ga=t,f=100,t=f,q=2,i=7;"
+    for _ in 0..1024 { want.push("YWFh") }
+    want.push("\x1b\\")
+    assert out.to_str()? == want
+}
+
+test "show moves to 1-based row and column, places 10x4 cells, and restores the cursor" {
+    let out = std.bytes.Bytes.new()
+    show(mut out, 7, 2, 3, 10, 4)
+    assert out.to_str()? == "\x1b7\x1b[4;3H\x1b_Ga=p,i=7,p=1,c=10,r=4,C=1,q=2\x1b\\\x1b8"
+}
+
+test "show at column 0 and row 0 moves to 1;1" {
+    let out = std.bytes.Bytes.new()
+    show(mut out, 9, 0, 0, 1, 1)
+    assert out.to_str()? == "\x1b7\x1b[1;1H\x1b_Ga=p,i=9,p=1,c=1,r=1,C=1,q=2\x1b\\\x1b8"
+}
+
+test "hide deletes placements with lowercase d=i and keeps the data" {
+    let out = std.bytes.Bytes.new()
+    hide(mut out, 7)
+    assert out.to_str()? == "\x1b_Ga=d,d=i,i=7,q=2\x1b\\"
+}
+
+test "free deletes the data with uppercase d=I" {
+    let out = std.bytes.Bytes.new()
+    free(mut out, 7)
+    assert out.to_str()? == "\x1b_Ga=d,d=I,i=7,q=2\x1b\\"
+}
+
+test "fit keeps a small image at its natural cell size" {
+    // 100x50 px in 10x20 px cells is 10x3 cells, and the 80x24 box is bigger.
+    assert fit(100, 50, 80, 24, 10, 20) == (10, 3)
+}
+
+test "fit never enlarges an image that already fits exactly" {
+    assert fit(10, 20, 80, 24, 10, 20) == (1, 1)
+}
+
+test "fit scales a tall image down to the box height" {
+    // Box is 800x480 px. Height limits: 100x1000 becomes 48x480 px, which is 5x24 cells.
+    assert fit(100, 1000, 80, 24, 10, 20) == (5, 24)
+}
+
+test "fit scales a wide image down to the box width" {
+    // Box is 800x480 px. Width limits: 4000x1000 becomes 800x200 px, which is 80x10 cells.
+    assert fit(4000, 1000, 80, 24, 10, 20) == (80, 10)
+}
+
+test "fit never returns 0 for a real image" {
+    // 1x1000000 px in a 800x480 px box would be 0 cells wide without the floor.
+    assert fit(1, 1000000, 80, 24, 10, 20) == (1, 24)
+}
+
+test "fit handles sizes near u32 max without overflow" {
+    // Box is 65535x65535 cells, which is 4294836225 px wide. The image is wider, so
+    // width limits: the height rounds to 0 px and is floored to 1 cell.
+    assert fit(4294967295, 1, 65535, 65535, 65535, 65535) == (65535, 1)
+}
+
+test "fit with a zero cell size fills the box and does not divide by zero" {
+    assert fit(100, 100, 80, 24, 0, 0) == (80, 24)
+    assert fit(100, 100, 80, 24, 0, 20) == (80, 24)
+}
+
+test "ensure sends a new image once and returns its number" {
+    let r = ImageRing.new()
+    let out = std.bytes.Bytes.new()
+    assert r.ensure(mut out, "/a") == 1
+    assert out.to_str()? == "\x1b_Ga=t,f=100,t=f,q=2,i=1;L2E=\x1b\\"
+}
+
+test "ensure of a loaded path returns its number and sends nothing" {
+    let r = ImageRing.new()
+    let out = std.bytes.Bytes.new()
+    assert r.ensure(mut out, "/a") == 1
+    let before = out.to_str()?
+    assert r.ensure(mut out, "/a") == 1
+    assert out.to_str()? == before
+}
+
+test "ensure evicts the oldest image with d=I and sends the sixth" {
+    let r = ImageRing.new()
+    let out = std.bytes.Bytes.new()
+    for p in ["/a", "/b", "/c", "/d", "/e"] { let _ = r.ensure(mut out, p) }
+    out.clear()
+    assert r.ensure(mut out, "/f") == 6
+    let want = "\x1b_Ga=d,d=I,i=1,q=2\x1b\\\x1b_Ga=t,f=100,t=f,q=2,i=6;L2Y=\x1b\\"
+    assert out.to_str()? == want
+}
+
+test "reusing a loaded image counts as newest, so the next eviction skips it" {
+    let r = ImageRing.new()
+    let out = std.bytes.Bytes.new()
+    for p in ["/a", "/b", "/c", "/d", "/e"] { let _ = r.ensure(mut out, p) }
+    assert r.ensure(mut out, "/a") == 1
+    out.clear()
+    assert r.ensure(mut out, "/f") == 6
+    // "/b" is now the oldest, so it is the one freed.
+    assert out.to_str()? == "\x1b_Ga=d,d=I,i=2,q=2\x1b\\\x1b_Ga=t,f=100,t=f,q=2,i=6;L2Y=\x1b\\"
+}
+
+test "a re-sent image gets a new number" {
+    let r = ImageRing.new()
+    let out = std.bytes.Bytes.new()
+    for p in ["/a", "/b", "/c", "/d", "/e", "/f"] { let _ = r.ensure(mut out, p) }
+    // "/a" was evicted when "/f" came in, so it is loaded again under number 7.
+    assert r.ensure(mut out, "/a") == 7
+    assert r.ensure(mut out, "/a") == 7
+}

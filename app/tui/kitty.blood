@@ -2,21 +2,92 @@
 namespace rb
 
 /// The images Kitty holds, oldest first. At most 5.
-pub struct ImageRing { priv stub: u8 = 0 }
+pub struct ImageRing { priv paths: Vec<str>, priv ids: Vec<u32>, priv next: u32 }
 
-pub fn ImageRing.new() -> ImageRing { ImageRing {} }
+pub fn ImageRing.new() -> ImageRing { ImageRing { paths: Vec.new(), ids: Vec.new(), next: 1 } }
+
+fn ImageRing.index_of(r: ImageRing, png: str) -> Option<u64> {
+    for i in 0..r.paths.len() {
+        if r.paths[i] == png { return .Some(i) }
+    }
+    .None
+}
 
 /// The image number for `png`, sending the file to Kitty first if it is not loaded.
-pub fn ImageRing.ensure(mut _r: ImageRing, mut _out: std.bytes.Bytes, _png: str) -> u32 { 0 }
+pub fn ImageRing.ensure(mut r: ImageRing, mut out: std.bytes.Bytes, png: str) -> u32 {
+    match r.index_of(png) {
+        .Some(i) => {
+            let id = r.ids.try_remove(i) ?? 0
+            let _ = r.paths.try_remove(i)
+            r.paths.push(png.clone())
+            r.ids.push(id)
+            id
+        }
+        .None => {
+            if r.ids.len() == 5 {
+                free(mut out, r.ids.try_remove(0) ?? 0)
+                let _ = r.paths.try_remove(0)
+            }
+            let id = r.next
+            r.next = r.next + 1
+            send(mut out, id, png)
+            r.paths.push(png.clone())
+            r.ids.push(id)
+            id
+        }
+    }
+}
 
-pub fn send(mut _out: std.bytes.Bytes, _id: u32, _png: str) {}
+/// Kitty takes at most 4096 base64 bytes per escape code, so longer data goes in chunks.
+pub fn send(mut out: std.bytes.Bytes, id: u32, png: str) {
+    let b64 = std.enc.base64_str(std.bytes.of_str(png).view_of(), std.enc.Base64.Standard)
+    let n = b64.len()
+    if n <= 4096 {
+        out.push_str("\x1b_Ga=t,f=100,t=f,q=2,i=${id};${b64}\x1b\\")
+    } else {
+        for k in 0..(n + 4095) / 4096 {
+            let from = k * 4096
+            let to = if from + 4096 < n { from + 4096 } else { n }
+            let more = if to < n { "1" } else { "0" }
+            let keys = if k == 0 { "a=t,f=100,t=f,q=2,i=${id}," } else { "" }
+            out.push_str("\x1b_G${keys}m=${more};${b64[from..to]}\x1b\\")
+        }
+    }
+}
 
 /// `col` and `row` start at 0.
-pub fn show(mut _out: std.bytes.Bytes, _id: u32, _col: u16, _row: u16, _cols: u16, _rows: u16) {}
+pub fn show(mut out: std.bytes.Bytes, id: u32, col: u16, row: u16, cols: u16, rows: u16) {
+    out.push_str("\x1b7\x1b[${row.to_u64() + 1};${col.to_u64() + 1}H\x1b_Ga=p,i=${id},p=1,c=${cols},r=${rows},C=1,q=2\x1b\\\x1b8")
+}
 
-pub fn hide(mut _out: std.bytes.Bytes, _id: u32) {}
+/// Lowercase `d=i` removes the placements and keeps the image data.
+pub fn hide(mut out: std.bytes.Bytes, id: u32) {
+    out.push_str("\x1b_Ga=d,d=i,i=${id},q=2\x1b\\")
+}
 
-pub fn free(mut _out: std.bytes.Bytes, _id: u32) {}
+/// Uppercase `d=I` removes the placements and the image data.
+pub fn free(mut out: std.bytes.Bytes, id: u32) {
+    out.push_str("\x1b_Ga=d,d=I,i=${id},q=2\x1b\\")
+}
 
 /// The size in cells that shows the whole image without enlarging it.
-pub fn fit(_w: u32, _h: u32, _cols: u16, _rows: u16, _cell_w: u16, _cell_h: u16) -> (u16, u16) { (0, 0) }
+pub fn fit(w: u32, h: u32, cols: u16, rows: u16, cell_w: u16, cell_h: u16) -> (u16, u16) {
+    if w == 0 || h == 0 { return (0, 0) }
+    // Without the cell size, the best guess is to fill the box.
+    if cell_w == 0 || cell_h == 0 { return (cols, rows) }
+    let w64 = w.to_u64()
+    let h64 = h.to_u64()
+    let box_w = cols.to_u64() * cell_w.to_u64()
+    let box_h = rows.to_u64() * cell_h.to_u64()
+    // Wider than the box (compare w/h with box_w/box_h without dividing) means the width limits.
+    let (dw, dh) = if w64 <= box_w && h64 <= box_h {
+        (w64, h64)
+    } else if w64 * box_h > h64 * box_w {
+        (box_w, h64 * box_w / w64)
+    } else {
+        (w64 * box_h / h64, box_h)
+    }
+    let c = std.num.min(std.num.max((dw + cell_w.to_u64() - 1) / cell_w.to_u64(), 1), std.num.max(cols.to_u64(), 1))
+    let r = std.num.min(std.num.max((dh + cell_h.to_u64() - 1) / cell_h.to_u64(), 1), std.num.max(rows.to_u64(), 1))
+    (c.to_u16(), r.to_u16())
+}

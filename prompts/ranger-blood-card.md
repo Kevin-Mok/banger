@@ -1,6 +1,6 @@
 Do card {{CARD}} from plans/ranger-blood.md, and nothing else.
 
-1. In the plan, read: Facts, Design, Contract, the "Worker cards" rules, and card {{CARD}}. Then read core/types.blood, your stub file, and docs/ranger-behavior.md if your card names it. Load the blood-tui skill.
+1. In the plan, read: Facts, Design, Contract, the "Worker cards" rules, and card {{CARD}}. Then read core/types.blood, your stub file, and docs/ranger-behavior.md if your card names it. Then read .agents/skills/blood-tui/SKILL.md and its references/traps.md.
 2. Edit only the card's files and their sibling _tests.blood files. The signatures are fixed. If one cannot work, stop and report why.
 3. Blood is newer than your training. Do not guess syntax or APIs. Look them up with `blood guide TOPIC`, `blood map --sig 'NAME.*'`, or grep in .ref/blood (packages in pkg/, examples in apps/bdu and apps/bterm). Open only the parts you need.
 4. Write the card's tests first. Run them and confirm they fail because the stub is empty. Then write the least code that passes.

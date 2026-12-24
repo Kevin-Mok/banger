@@ -239,6 +239,7 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 
 **`tui-view`**: draw the terminal screen. File `app/tui/view.blood`. Commit `feat(tui): draw the browser`.
 - `pub fn draw(b: rbcore.Browser, p: rbcore.Preview, c: Chrome, mut v: tui.View<Msg>)`, `pub fn preview_area(cols: u16, rows: u16) -> ui.tokens.Area`, with `Chrome { user: str, host: str, console: Option<rbcore.Console>, hints: Vec<(str, str)>, message: str, bad: bool, progress: Option<rbcore.Progress> }`
+- Colors come from `tui.Color.ansi(n)` or stay unset, so the terminal's palette applies. Only the selected row has a background.
 - Names go through `text_untrusted`. Long names shorten in the middle and keep the extension.
 - Tests (12, `tui.TestApp`): 3 columns at 160x45, 2 at 70 wide, "too small" at 20x5, marks, empty and denied folders, wide characters, 100,000 entries draw only visible rows.
 
@@ -261,7 +262,7 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 
 **`preview-loader`**: `core/loader.blood`, `Loader.request(mut l: Loader, path: str, cols: u16, rows: u16) -> u64`, `Loader.poll(mut l: Loader) -> Vec<(u64, str, Preview)>`. Picks the preview type, drops stale answers, preloads one neighbour each way. Tests (10, `Tasks.Deterministic`): 50 fast requests deliver only the last. Commit `feat(core): load previews in background`.
 
-**`tui-app`** (after the two above): `app/tui/main.blood`, `app/tui/cli.blood`. Own loop with `rt.poll_host`, `rt.paint_with_canvas`, `rt.commit`, `rt.flush`, then image bytes through `Host.write`. For `$EDITOR` and shell commands: close the host, run the child, open a fresh host and `Runtime`. Flags: `[PATH]`, `--selectfile`, `--choosefile`, `--choosedir`, `--cmd`, `--gui`, `--check-config`, `--list --json`, `--help`, `--version`. Tests (12). Commit `feat(tui): add rb`.
+**`tui-app`** (after the two above): `app/tui/main.blood`, `app/tui/cli.blood`. Own loop with `rt.poll_host`, `rt.paint_with_canvas`, `rt.commit`, `rt.flush`, then image bytes through `Host.write`. Call `rt.set_theme(tui.Theme {})`: the default theme paints a dark background over the wallpaper. For `$EDITOR` and shell commands: close the host, run the child, open a fresh host and `Runtime`. Flags: `[PATH]`, `--selectfile`, `--choosefile`, `--choosedir`, `--cmd`, `--gui`, `--check-config`, `--list --json`, `--help`, `--version`. Tests (12). Commit `feat(tui): add rb`.
 
 **`gui-app`** (after the first two): `app/gui/main.blood`, `app/gui/theme.blood`. `ui.app.Runner` window, keys through the same `KeyMap` and `dispatch`, `--headless-render OUT.png`. Shell commands open in `kitty`. Tests (8). Commit `feat(gui): add rb-gui`.
 
@@ -285,10 +286,9 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 
 Nineteen independent cards make 10 workers faster than 5: no card in waves 1 and 2 waits for another.
 
-- **Launch**, one worktree and one fresh worker per card (model `opendesign/deepseek-v4.1-flash-eco`):
+- **Launch** (`scripts/card` makes the worktree and runs `handoff-sa`), one worktree and one fresh worker per card (model `opendesign/deepseek-v4.1-flash-eco`):
   ```
-  git worktree add .worktrees/ranger-blood-rc-config -b ranger-blood-rc-config
-  handoff-sa plans/ranger-blood.md rc-config --dir .worktrees/ranger-blood-rc-config
+  scripts/card rc-config
   ```
   Replace `rc-config` with each card ID.
 - **Cap:** 10, minus eco workers other sessions run. Drop to 5 on a 429, repeated resets, or 1-minute load above 12.
@@ -303,7 +303,7 @@ Saved as `prompts/ranger-blood-card.md`. `{{CARD}}` is the card ID in the launch
 ```prompt
 Do card {{CARD}} from plans/ranger-blood.md, and nothing else.
 
-1. In the plan, read: Facts, Design, Contract, the "Worker cards" rules, and card {{CARD}}. Then read core/types.blood, your stub file, and docs/ranger-behavior.md if your card names it. Load the blood-tui skill.
+1. In the plan, read: Facts, Design, Contract, the "Worker cards" rules, and card {{CARD}}. Then read core/types.blood, your stub file, and docs/ranger-behavior.md if your card names it. Then read .agents/skills/blood-tui/SKILL.md and its references/traps.md.
 2. Edit only the card's files and their sibling _tests.blood files. The signatures are fixed. If one cannot work, stop and report why.
 3. Blood is newer than your training. Do not guess syntax or APIs. Look them up with `blood guide TOPIC`, `blood map --sig 'NAME.*'`, or grep in .ref/blood (packages in pkg/, examples in apps/bdu and apps/bterm). Open only the parts you need.
 4. Write the card's tests first. Run them and confirm they fail because the stub is empty. Then write the least code that passes.
@@ -326,7 +326,7 @@ Report: status, files changed, each command with its exit code, the PASS line, a
 
 ## The `blood-tui` skill
 
-In linux-config at `dot_agents/skills/blood-tui/`: `SKILL.md`, `references/kitty-images.md`, `references/traps.md`, and `assets/starter/` (a workspace with a CLI, `--json`, a TUI and tests that pass).
+Drafted here in `.agents/skills/blood-tui/`, because linux-config takes a skill only after `skill-audit` passes. It then moves to linux-config `dot_agents/skills/blood-tui/`: `SKILL.md`, `references/kitty-images.md`, `references/traps.md`, and `assets/starter/` (a workspace with a CLI, `--json`, a TUI and tests that pass).
 
 1. Draft before wave 1 with `skill-creator`. It points to `blood guide` instead of repeating it.
 2. After wave 3, add the traps workers really hit.

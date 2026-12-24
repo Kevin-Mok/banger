@@ -1,0 +1,164 @@
+namespace rbcore
+
+fn line(text: str, cursor: u64) -> Console {
+    Console { text: text.clone(), cursor: cursor }
+}
+
+test "move left and right stop at both ends" {
+    let c = line("abc", 1)
+    c.apply("move left=1")
+    assert c.cursor == 0
+    c.apply("move left=1")
+    assert c.cursor == 0
+    c.apply("move right=2")
+    assert c.cursor == 2
+    c.apply("move right=5")
+    assert c.cursor == 3
+}
+
+test "absolute move goes home and end" {
+    let c = line("abc", 2)
+    c.apply("move right=0 absolute=True")
+    assert c.cursor == 0
+    c.apply("move right=-1 absolute=True")
+    assert c.cursor == 3
+}
+
+test "move_word jumps over words and separators" {
+    let c = line("ab cd/ef", 0)
+    c.apply("move_word right=1")
+    assert c.cursor == 3
+    c.apply("move_word right=1")
+    assert c.cursor == 6
+    c.apply("move_word left=1")
+    assert c.cursor == 3
+    c.apply("move_word left=1")
+    assert c.cursor == 0
+}
+
+test "delete 0 removes the character under the cursor" {
+    let c = line("abc", 1)
+    c.apply("delete 0")
+    assert c.text == "ac"
+    assert c.cursor == 1
+}
+
+test "delete -1 removes the character before the cursor" {
+    let c = line("abc", 2)
+    c.apply("delete -1")
+    assert c.text == "ac"
+    assert c.cursor == 1
+}
+
+test "delete_word removes the word before, or after with backward=False" {
+    let c = line("ab cd", 5)
+    c.apply("delete_word")
+    assert c.text == "ab "
+    assert c.cursor == 3
+    let d = line("ab cd", 0)
+    d.apply("delete_word backward=False")
+    assert d.text == " cd"
+    assert d.cursor == 0
+}
+
+test "delete_rest removes to the end or back to the start" {
+    let c = line("abcdef", 2)
+    c.apply("delete_rest 1")
+    assert c.text == "ab"
+    assert c.cursor == 2
+    let d = line("abcdef", 2)
+    d.apply("delete_rest -1")
+    assert d.text == "cdef"
+    assert d.cursor == 0
+}
+
+test "paste, unknown commands and close change nothing" {
+    let c = line("abc", 1)
+    assert c.apply("paste") is .None
+    assert c.apply("no_such_command") is .None
+    assert c.text == "abc"
+    assert c.cursor == 1
+    assert c.apply("close") is .Close
+}
+
+test "insert puts text at the cursor and moves past it" {
+    let c = line("ac", 1)
+    c.insert("b")
+    assert c.text == "abc"
+    assert c.cursor == 2
+}
+
+test "multi-byte characters move and delete as one unit" {
+    let c = line("aé😀b", 0)
+    c.apply("move right=1")
+    assert c.cursor == 1
+    c.apply("move right=1")
+    assert c.cursor == 3
+    c.apply("move right=1")
+    assert c.cursor == 7
+    assert c.text.is_char_boundary(c.cursor)
+    c.apply("delete -1")
+    assert c.text == "aéb"
+    assert c.cursor == 3
+    c.apply("delete -1")
+    assert c.text == "ab"
+    assert c.cursor == 1
+    assert c.text.is_char_boundary(c.cursor)
+}
+
+test "history_move walks back and forward, then clears" {
+    let c = line("", 0)
+    c.insert("one")
+    c.apply("execute")
+    c.insert("two")
+    c.apply("execute")
+    c.apply("history_move -1")
+    assert c.text == "two"
+    assert c.cursor == 3
+    c.apply("history_move -1")
+    assert c.text == "one"
+    c.apply("history_move 1")
+    assert c.text == "two"
+    c.apply("history_move 1")
+    assert c.text == ""
+    assert c.cursor == 0
+}
+
+test "execute returns the line and adds it to history once" {
+    let c = line("ls", 2)
+    let r = c.apply("execute")
+    assert r == .Execute { line: "ls" }
+    assert c.history.len() == 1
+    c.insert("ls")
+    c.apply("execute")
+    assert c.history.len() == 1
+    c.insert("pwd")
+    c.apply("execute")
+    c.insert("ls")
+    c.apply("execute")
+    assert c.history.len() == 3
+}
+
+test "execute never adds an empty line" {
+    let c = line("", 0)
+    c.apply("execute")
+    assert c.history.is_empty()
+}
+
+test "complete offers folders only for cd" {
+    let entries = Vec.new<Entry>()
+    entries.push(Entry { name: "docs", kind: .Dir })
+    entries.push(Entry { name: "dump.txt", kind: .File })
+    entries.push(Entry { name: "dev", kind: .LinkDir })
+    let got = complete("cd d", entries, Vec.new<str>())
+    assert got == ["docs", "dev"]
+}
+
+test "complete offers setting names for set" {
+    let settings = Vec.new<str>()
+    settings.push("show_hidden")
+    settings.push("sort")
+    settings.push("show_hidden_bookmarks")
+    let got = complete("set sh", Vec.new<Entry>(), settings)
+    assert got == ["show_hidden", "show_hidden_bookmarks"]
+}

@@ -9,8 +9,269 @@ pub struct Console { text: str = "", cursor: u64 = 0, history: Vec<str> = [], at
 pub enum ConsoleResult { None, Close, Execute { line: str } }
 
 /// Runs one editing command, such as `delete_word` or `history_move -1`.
-pub fn Console.apply(mut _c: Console, _command: str) -> ConsoleResult { .None }
+/// Unknown commands change nothing. Any edit leaves history browsing.
+pub fn Console.apply(mut c: Console, command: str) -> ConsoleResult {
+    let parts = command.split(" ")
+    let name = parts[0].clone()
+    let rest = std.text.join(parts.slice(1, parts.len()), " ")
+    if name == "move" {
+        if bool_arg(rest, "absolute", false) {
+            c.cursor = char_offset(c.text, int_arg(rest, "right") ?? 0)
+        } else {
+            let delta = (int_arg(rest, "right") ?? 0) - (int_arg(rest, "left") ?? 0)
+            c.cursor = walk(c.text, c.cursor, delta)
+        }
+        return .None
+    }
+    if name == "move_word" {
+        if int_arg(rest, "left") is .Some(n) {
+            c.cursor = word_walk(c.text, c.cursor, n, true)
+        } else {
+            c.cursor = word_walk(c.text, c.cursor, int_arg(rest, "right") ?? 1, false)
+        }
+        return .None
+    }
+    if name == "delete" {
+        let n = first_int(rest) ?? 0
+        if n >= 0 {
+            splice(mut c, c.cursor, walk(c.text, c.cursor, n + 1), "")
+        } else {
+            splice(mut c, walk(c.text, c.cursor, n), c.cursor, "")
+        }
+        return .None
+    }
+    if name == "delete_word" {
+        if bool_arg(rest, "backward", true) {
+            splice(mut c, word_walk(c.text, c.cursor, 1, true), c.cursor, "")
+        } else {
+            let k = scan_fwd(c.text, c.cursor, false)
+            splice(mut c, c.cursor, scan_fwd(c.text, k, true), "")
+        }
+        return .None
+    }
+    if name == "delete_rest" {
+        if (first_int(rest) ?? 1) >= 0 {
+            splice(mut c, c.cursor, c.text.len(), "")
+        } else {
+            splice(mut c, 0, c.cursor, "")
+        }
+        return .None
+    }
+    if name == "history_move" {
+        history_move(mut c, first_int(rest) ?? 0)
+        return .None
+    }
+    if name == "close" {
+        return .Close
+    }
+    if name == "execute" {
+        let line = c.text.clone()
+        let n = c.history.len()
+        if !line.trim().is_empty() && (n == 0 || c.history[n - 1] != line) {
+            c.history.push(line.clone())
+        }
+        c.text = ""
+        c.cursor = 0
+        c.at = .None
+        return .Execute { line: line }
+    }
+    // `paste` and unknown names change nothing: the app does the paste.
+    .None
+}
 
-pub fn Console.insert(mut _c: Console, _text: str) {}
+/// Inserts `text` at the cursor and moves the cursor past it.
+pub fn Console.insert(mut c: Console, text: str) {
+    splice(mut c, c.cursor, c.cursor, text)
+}
 
-pub fn complete(_line: str, _entries: Vec<Entry>, _settings: Vec<str>) -> Vec<str> { [] }
+/// Completions for the argument of `line`. `cd` offers folders only, `set` and
+/// `setlocal` offer setting names, and other commands offer every entry name.
+pub fn complete(line: str, entries: Vec<Entry>, settings: Vec<str>) -> Vec<str> {
+    let parts = line.split(" ")
+    let out = Vec.new<str>()
+    if parts.len() < 2 {
+        return out
+    }
+    let name = parts[0].clone()
+    let prefix = std.text.join(parts.slice(1, parts.len()), " ")
+    if name == "set" || name == "setlocal" {
+        for s in settings {
+            if s.starts_with(prefix) {
+                out.push(s.clone())
+            }
+        }
+    } else {
+        for e in entries {
+            if (name != "cd" || e.is_dir()) && e.name.starts_with(prefix) {
+                out.push(e.name.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Replaces bytes `a..b` with `ins` and puts the cursor after `ins`.
+fn splice(mut c: Console, a: u64, b: u64, ins: str) {
+    let before = c.text[0..a].clone()
+    let after = c.text[b..c.text.len()].clone()
+    c.text = "$before$ins$after"
+    c.cursor = a + ins.len()
+    c.at = .None
+}
+
+/// Up (`dir < 0`) goes to older lines; Down goes newer and past the newest clears the line.
+fn history_move(mut c: Console, dir: i64) {
+    let n = c.history.len()
+    if n == 0 || (c.at.is_none() && dir > 0) {
+        return
+    }
+    let next = match c.at {
+        .None => n - 1,
+        .Some(i) => if dir < 0 { if i > 0 { i - 1 } else { i } } else { i + 1 },
+    }
+    if next >= n {
+        c.text = ""
+        c.cursor = 0
+        c.at = .None
+        return
+    }
+    c.text = c.history[next].clone()
+    c.cursor = c.text.len()
+    c.at = .Some(next)
+}
+
+/// Moves `n` characters; a negative `n` moves left. Stops at both ends.
+fn walk(s: str, i: u64, n: i64) -> u64 {
+    let steps = if n < 0 { 0 - n } else { n }
+    loop (k: u64 = i, j: i64 = 0) {
+        if j >= steps {
+            break k
+        }
+        continue(if n < 0 { prev_char(s, k) } else { next_char(s, k) }, j + 1)
+    }
+}
+
+/// Byte offset of character `n`; a negative `n` counts from the end, -1 is the end.
+fn char_offset(s: str, n: i64) -> u64 {
+    let count = char_count(s)
+    let idx = if n < 0 { count + n + 1 } else { n }
+    walk(s, 0, if idx < 0 { 0 } else if idx > count { count } else { idx })
+}
+
+fn char_count(s: str) -> i64 {
+    loop (k: u64 = 0, n: i64 = 0) {
+        if k >= s.len() {
+            break n
+        }
+        continue(next_char(s, k), n + 1)
+    }
+}
+
+fn prev_char(s: str, i: u64) -> u64 {
+    if i == 0 {
+        return 0
+    }
+    loop (k: u64 = i - 1) {
+        if s.is_char_boundary(k) {
+            break k
+        }
+        continue(k - 1)
+    }
+}
+
+fn next_char(s: str, i: u64) -> u64 {
+    let n = s.len()
+    if i >= n {
+        return n
+    }
+    loop (k: u64 = i + 1) {
+        if k >= n {
+            break n
+        }
+        if s.is_char_boundary(k) {
+            break k
+        }
+        continue(k + 1)
+    }
+}
+
+/// Word bytes are ASCII letters, digits and `_`, plus every non-ASCII byte.
+fn word_byte(b: u8) -> bool {
+    b >= 128 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+/// Moves left over bytes whose word class equals `want`. Stops on a boundary.
+fn scan_back(s: str, i: u64, want: bool) -> u64 {
+    loop (k: u64 = i) {
+        if k == 0 {
+            break 0
+        }
+        if word_byte(s.byte(k - 1)) != want {
+            break k
+        }
+        continue(k - 1)
+    }
+}
+
+/// Moves right over bytes whose word class equals `want`. Stops on a boundary.
+fn scan_fwd(s: str, i: u64, want: bool) -> u64 {
+    loop (k: u64 = i) {
+        if k >= s.len() {
+            break k
+        }
+        if word_byte(s.byte(k)) != want {
+            break k
+        }
+        continue(k + 1)
+    }
+}
+
+/// Moves `n` words: back to the start of the previous word, or forward to the next one.
+fn word_walk(s: str, i: u64, n: i64, back: bool) -> u64 {
+    loop (k: u64 = i, j: i64 = 0) {
+        if j >= n {
+            break k
+        }
+        let next = if back {
+            scan_back(s, scan_back(s, k, false), true)
+        } else {
+            scan_fwd(s, scan_fwd(s, k, true), false)
+        }
+        continue(next, j + 1)
+    }
+}
+
+fn parse_int(v: str) -> Option<i64> {
+    let r: Option<i64> = try std.text.parse_i64(v)
+    r
+}
+
+fn first_int(rest: str) -> Option<i64> {
+    let parts = rest.split(" ")
+    parse_int(parts[0].clone())
+}
+
+/// The value of `key=value` among the space-separated arguments.
+fn keyed(rest: str, key: str) -> Option<str> {
+    let prefix = "$key="
+    for t in rest.split(" ") {
+        if t.starts_with(prefix) {
+            return .Some(t[prefix.len()..t.len()].clone())
+        }
+    }
+    .None
+}
+
+fn int_arg(rest: str, key: str) -> Option<i64> {
+    match keyed(rest, key) {
+        .Some(v) => parse_int(v),
+        .None => .None,
+    }
+}
+
+fn bool_arg(rest: str, key: str, default: bool) -> bool {
+    match keyed(rest, key) {
+        .Some(v) => v == "True",
+        .None => default,
+    }
+}

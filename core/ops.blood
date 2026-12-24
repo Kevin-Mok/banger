@@ -4,8 +4,229 @@ namespace rbcore
 @derive(Eq, Show)
 pub struct Progress { done: u64, total: u64, path: str }
 
+/// Bytes per read and write while copying. Progress is reported once per chunk.
+const COPY_CHUNK: u64 = 65536
+
 /// Runs `op` and returns the paths it created.
-pub fn run_op(_op: Op, _cancel: std.tasks.CancelToken, _report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.exists("/")?
+pub fn run_op(op: Op, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    match op {
+        .Paste { sources, into, cut, overwrite, .. } => paste(sources, into, cut, overwrite, cancel, report)?,
+        .Link { sources, into, hard, relative } => make_links(sources, into, hard, relative)?,
+        .Rename { from, to } => rename_one(from, to)?,
+        .Trash { paths } => trash(paths)?,
+        .DeleteForever { paths } => delete_forever(paths)?,
+        .MakeDir { path } => make_dir(path)?,
+        .Touch { path } => touch(path)?,
+        .Chmod { paths, clear, set } => chmod_paths(paths, clear, set)?,
+    }
+}
+
+/// The name for the `k`th conflict: `a.txt_`, then `a.txt_0`, then `a.txt_1`.
+priv fn conflict_candidate(path: str, k: u64) -> str {
+    if k == 0 { "${path}_" } else { "${path}_${k - 1}" }
+}
+
+/// `target` if nothing is there, otherwise the first free conflict name.
+priv fn free_target(target: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(target)? {
+        target
+    } else {
+        loop (k: u64 = 0) {
+            let c = conflict_candidate(target, k)
+            if !std.sys.Fs.exists(c)? { break c }
+            continue(k + 1)
+        }
+    }
+}
+
+priv fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether `child` resolves to `parent` or to something inside it. Symlinks and `..` are resolved first.
+priv fn within(child: str, parent: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let c = std.sys.Fs.resolve(child)?
+    let p = std.sys.Fs.resolve(parent)?
+    p == "/" || c == p || c.starts_with("${p}/")
+}
+
+/// Whether `a` and `b` are the same file once symlinks are resolved. A missing `b` is not the same.
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(b)? { false } else { std.sys.Fs.resolve(a)? == std.sys.Fs.resolve(b)? }
+}
+
+priv fn paste(sources: Vec<str>, into: str, cut: bool, overwrite: bool, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let made: Vec<str> = []
+    for src in sources {
+        let want = std.path.join(into, leaf(src))
+        if overwrite && same_file(src, want)? { continue }
+        let target = if overwrite { want } else { free_target(want)? }
+        let st = std.sys.Fs.lstat(src)?
+        if st.kind == std.sys.FileKind.Dir && within(into, src)? {
+            fail std.sys.io(std.sys.IoKind.Invalid, src)
+        }
+        if overwrite && std.sys.Fs.lstat(target)?.kind == std.sys.FileKind.Dir {
+            fail std.sys.io(std.sys.IoKind.IsDir, target)
+        }
+        if cut {
+            let renamed = try { std.sys.Fs.rename(src, target)?; true } catch { std.sys.IoError { .. } => false }
+            if !renamed { move_by_copy(src, target, cancel, report)? }
+        } else {
+            copy_entry(src, target, cancel, report)?
+        }
+        made.push(target)
+    }
+    made
+}
+
+/// Copies `from` to `to`, then removes `from`. The source goes only after the copy has succeeded.
+priv fn move_by_copy(from: str, to: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    copy_entry(from, to, cancel, report)?
+    remove_entry(from)?
+}
+
+priv fn copy_entry(src: str, dst: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(src)?
+    match st.kind {
+        .Symlink => {
+            let target = std.sys.Fs.read_link(src)?
+            std.sys.Fs.symlink(target, dst)?
+        }
+        .Dir => copy_tree(src, dst, cancel, report)?,
+        .File => copy_file(src, dst, st.len, st.mode, cancel, report)?,
+        .Other => fail std.sys.io(std.sys.IoKind.Invalid, src),
+    }
+}
+
+/// A new folder with its contents copied. Symlinks inside are copied as links and never followed.
+priv fn copy_tree(src: str, dst: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(dst)?
+    errdefer remove_quiet(dst)
+    for e in std.sys.Fs.list(src)? {
+        copy_entry(std.path.join(src, e.name), std.path.join(dst, e.name), cancel, report)?
+    }
+}
+
+/// A new file, written beside `dst` and renamed over it, so a failed copy never leaves a partial `dst`.
+priv fn copy_file(src: str, dst: str, total: u64, mode: u16, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tmp = "${dst}.rb-tmp"
+    if cancel.is_cancelled() { fail std.sys.io(std.sys.IoKind.Other { code: 125 }, dst) }
+    let out = std.sys.Fs.open(tmp, std.sys.OpenHow.CreateNew)?
+    errdefer remove_quiet(tmp)
+    copy_bytes(src, move out, total, cancel, report, dst)?
+    if (std.sys.Fs.lstat(tmp)?.mode & 0x0FFFu16) != (mode & 0x0FFFu16) {
+        set_mode(tmp, mode & 0x0FFFu16)?
+    }
+    std.sys.Fs.rename(tmp, dst)?
+}
+
+/// Streams `src` into `out`, closing `out` before it returns. Fails if the byte count differs from `total`.
+priv fn copy_bytes(src: str, move out: std.os.Fd, total: u64, cancel: std.tasks.CancelToken, report: |Progress| -> (), dst: str) -> () needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    defer std.sys.Fs.close_quiet(move out)
+    let input = std.sys.Fs.open(src, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move input)
+    let copied = loop (at: u64 = 0) {
+        if cancel.is_cancelled() { fail std.sys.io(std.sys.IoKind.Other { code: 125 }, dst) }
+        let buf = std.bytes.Bytes.with_capacity(COPY_CHUNK)
+        let n = std.sys.Fs.read_at(input, at, COPY_CHUNK, mut buf)?
+        if n == 0 { break at }
+        std.sys.Fs.write_all(out, buf.view_of())?
+        let next = at + n
+        report(Progress { done: next, total: total, path: dst.clone() })
+        continue(next)
+    }
+    if copied != total { fail std.sys.io(std.sys.IoKind.Invalid, src) }
+}
+
+/// Cleanup for a copy that already failed, so the original error is the one reported. False if the cleanup failed too.
+priv fn remove_quiet(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Removes a file, a link or a whole folder tree. A link is removed itself, never what it points to.
+priv fn remove_entry(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(path)?.kind == std.sys.FileKind.Dir {
+        std.sys.Fs.remove_tree(path)?
+    } else {
+        std.sys.Fs.remove(path)?
+    }
+}
+
+priv fn delete_forever(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in paths { remove_entry(p)? }
     []
+}
+
+priv fn make_links(sources: Vec<str>, into: str, hard: bool, relative: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made: Vec<str> = []
+    for src in sources {
+        let target = free_target(std.path.join(into, leaf(src)))?
+        if hard {
+            std.sys.Fs.link_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(target))?
+        } else {
+            let to = if relative { std.path.relative(into, src) } else { src.clone() }
+            std.sys.Fs.symlink(to, target)?
+        }
+        made.push(target)
+    }
+    made
+}
+
+priv fn rename_one(from: str, to: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(to)? { fail std.sys.io(std.sys.IoKind.Exists, to) }
+    std.sys.Fs.rename(from, to)?
+    [to.clone()]
+}
+
+priv fn make_dir(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(path)?
+    [path.clone()]
+}
+
+priv fn touch(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return [] }
+    std.sys.Fs.write(path, Vec.new())?
+    [path.clone()]
+}
+
+/// Clears then sets permission bits. Symlinks are skipped, because chmod would change their target.
+priv fn chmod_paths(paths: Vec<str>, clear: u16, set: u16) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for p in paths {
+        let st = std.sys.Fs.lstat(p)?
+        if st.kind == std.sys.FileKind.Symlink { continue }
+        set_mode(p, ((st.mode & 0x0FFFu16) & ~clear) | set)?
+    }
+    []
+}
+
+priv fn octal(mode: u16) -> str {
+    let m = mode.to_u64()
+    "${(m >> 9u64) & 7u64}${(m >> 6u64) & 7u64}${(m >> 3u64) & 7u64}${m & 7u64}"
+}
+
+priv fn set_mode(path: str, mode: u16) needs { std.sys.Process } fails { std.sys.IoError } {
+    run_argv(["chmod", octal(mode), "--", path.clone()])?
+}
+
+/// The `gio trash` command for `paths`. Each path is one argument, so no shell reads it.
+priv fn trash_argv(paths: Vec<str>) -> Vec<str> {
+    let argv: Vec<str> = ["gio", "trash", "--"]
+    for p in paths { argv.push(p.clone()) }
+    argv
+}
+
+priv fn trash(paths: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    if paths.len() > 0 { run_argv(trash_argv(paths))? }
+    []
+}
+
+/// Runs argv[0] with the rest as separate arguments. A non-zero exit is an error.
+priv fn run_argv(argv: Vec<str>) -> () needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+    try { let _ = std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { .. } => fail std.sys.io(std.sys.IoKind.Other { code: 1 }, argv[0]),
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
 }

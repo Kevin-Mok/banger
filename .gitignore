@@ -1,0 +1,6 @@
+.ref/
+.worktrees/
+.blood/
+/rb
+/rb-gui
+*.log

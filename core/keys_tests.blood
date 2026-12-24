@@ -204,3 +204,20 @@ test "two thousand binds stay exact" {
     let want: str = "cmd1999"
     assert KeyMap.feed(m, mut b, k(4096u32 + 1999u32, 0u8)) == Step.Run { command: want, count: Option.None, any: Option.None }
 }
+
+test "a very long count stays within bounds" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("j")?.view_of(), "down")
+    let b = KeyBuffer {}
+    for _ in 0..40 { let _ = m.feed(mut b, parse_chord("9")?[0]) }
+    assert b.count == .Some(1_000_000_000)
+}
+
+test "Escape leaves a chord that ends in <any>" {
+    let m = KeyMap.new()
+    m.bind(parse_chord("m<any>")?.view_of(), "set_bookmark %any")
+    let b = KeyBuffer {}
+    assert m.feed(mut b, parse_chord("m")?[0]) is .Pending
+    assert m.feed(mut b, parse_chord("<ESC>")?[0]) is .Miss
+    assert b.keys.is_empty()
+}

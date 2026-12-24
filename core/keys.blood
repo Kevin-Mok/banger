@@ -134,7 +134,7 @@ pub fn KeyMap.new() -> KeyMap { KeyMap {} }
 pub fn KeyMap.bind(mut m: KeyMap, keys: [Key], move command: str) {
     let start: u64 = if keys.len() > 0u64 && keys[0].code == KEY_ALLOW_QUANTIFIERS { 1u64 } else { 0u64 }
     if start == 1u64 && keys.len() == 1u64 {
-        m.no_quantifiers = true
+        m.no_quantifiers = command != "true"
         return
     }
     let ks: Vec<Key> = Vec.new<Key>()
@@ -181,7 +181,8 @@ pub fn KeyMap.feed(m: KeyMap, mut b: KeyBuffer, k: Key) -> Step {
     if !m.no_quantifiers && is_plain_digit(k) && b.keys.is_empty() && !starts_with_key(m, k) {
         let d: u64 = (k.code - 48u32).to_u64()
         let prev: u64 = b.count ?? 0u64
-        b.count = Option.Some(prev * 10u64 + d)
+        // Holding a digit key down must not overflow.
+        b.count = Option.Some(std.num.min(prev * 10u64 + d, 1_000_000_000u64))
         return Step.Pending
     }
     let cand: Vec<Key> = b.keys.clone()
@@ -199,6 +200,9 @@ pub fn KeyMap.feed(m: KeyMap, mut b: KeyBuffer, k: Key) -> Step {
         }
         i += 1u64
     }
+
+    // Escape leaves a started chord instead of being captured by `<any>`.
+    if k.code == 27u32 && k.mods == 0u8 && !b.keys.is_empty() { return take_miss(mut b) }
 
     let i: u64 = 0u64
     while i < n {

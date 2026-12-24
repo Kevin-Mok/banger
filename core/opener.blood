@@ -34,6 +34,13 @@ fn regex_hit(pattern: str, text: str) -> bool {
     }
 }
 
+/// Whole-string match, as rifle uses for `ext`.
+fn regex_whole(pattern: str, text: str) -> bool {
+    let head = r#"\A(?:"#
+    let tail = r#")\z"#
+    regex_hit("$head$pattern$tail", text)
+}
+
 fn index_of(s: str, needle: str) -> Option<u64> {
     try { Option.Some(s.find(needle)?) } catch { NotFound { .. } => Option.None }
 }
@@ -99,7 +106,7 @@ fn extension(base: str) -> str {
 /// Whether the condition holds, after applying its `!`. `label`, `flag` and `else` are not tested here.
 fn holds(k: Condition, s: Subject, c: OpenContext) -> bool {
     let raw = if k.name == "ext" {
-        regex_hit(k.arg, s.ext)
+        regex_whole(k.arg, s.ext)
     } else if k.name == "name" {
         regex_hit(k.arg, s.base)
     } else if k.name == "mime" {
@@ -113,21 +120,12 @@ fn holds(k: Condition, s: Subject, c: OpenContext) -> bool {
     } else if k.name == "X" {
         c.x11
     } else if k.name == "number" {
-        // `choose` opens one path, so only `number 1` can hold.
-        (std.text.parse_u64(k.arg) ?? 0) == 1
+        // Sets the command's number in rifle's list. It never filters.
+        true
     } else {
         false
     }
     if k.negate { !raw } else { raw }
-}
-
-fn has_else(r: Rule) -> bool {
-    for k in r.conditions {
-        if k.name == "else" {
-            return true
-        }
-    }
-    false
 }
 
 /// The choice this rule gives, or `None` when one of its conditions fails.
@@ -150,25 +148,20 @@ fn rule_choice(r: Rule, s: Subject, c: OpenContext) -> Option<Choice> {
     Option.Some(Choice { command: r.command.clone(), label: label, flags: flags })
 }
 
-fn add_matches(mut out: Vec<Choice>, rules: Vec<Rule>, want_else: bool, s: Subject, c: OpenContext) {
+fn add_matches(mut out: Vec<Choice>, rules: Vec<Rule>, s: Subject, c: OpenContext) {
     for r in rules {
-        if has_else(r) == want_else {
-            match rule_choice(r, s, c) {
-                Option.Some(ch) => out.push(ch),
-                Option.None => {}
-            }
+        match rule_choice(r, s, c) {
+            Option.Some(ch) => out.push(ch),
+            Option.None => {}
         }
     }
 }
 
-/// Every rule whose conditions hold, in file order. An `else` rule is used only when no other rule matched.
+/// Every rule whose conditions hold, in file order. `else` always holds, as in rifle.
 pub fn choose(rules: Vec<Rule>, path: str, mime: str, c: OpenContext) -> Vec<Choice> {
     let base = basename(path)
-    let s = Subject { path: path.clone(), base: base.clone(), ext: extension(base), mime: mime.clone() }
+    let s = Subject { path: path.clone(), base: base.clone(), ext: std.text.lower(extension(base)), mime: mime.clone() }
     let found: Vec<Choice> = Vec.new()
-    add_matches(mut found, rules, false, s, c)
-    if found.is_empty() {
-        add_matches(mut found, rules, true, s, c)
-    }
+    add_matches(mut found, rules, s, c)
     found
 }

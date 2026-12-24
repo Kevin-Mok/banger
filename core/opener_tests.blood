@@ -60,13 +60,6 @@ test "every matching rule is returned in file order" {
     assert r.len() == 2 && r[0].command == "first" && r[1].command == "second"
 }
 
-test "else applies only when no other rule matched" {
-    let text = "else = fallback\next py = python"
-    let hit = pick(text, "/a/a.py", "", ctx(Vec.new(), false))
-    assert hit.len() == 1 && hit[0].command == "python"
-    let miss = pick(text, "/a/a.bin", "", ctx(Vec.new(), false))
-    assert miss.len() == 1 && miss[0].command == "fallback"
-}
 
 test "label and flag are carried to the choice and the editor stays unexpanded" {
     let r = pick(r#"label editor, flag f, ext txt = $EDITOR -- "$@""#, "/a/a.txt", "", ctx(Vec.new(), false))
@@ -75,11 +68,6 @@ test "label and flag are carried to the choice and the editor stays unexpanded" 
     assert r[0].command == r#"$EDITOR -- "$@""#
 }
 
-test "number 1 matches a single file and bad lines are skipped" {
-    let text = "# comment\n\nno equals here\nnumber 2, ext txt = two\nnumber 1, ext txt = one"
-    let r = pick(text, "/a/a.txt", "", ctx(Vec.new(), false))
-    assert r.len() == 1 && r[0].command == "one"
-}
 
 test "an unknown condition drops only its own rule" {
     let text = "bogus x = no\next txt = yes"
@@ -108,4 +96,57 @@ test "X matches only when X11 is available" {
     assert pick("X, ext txt = gui", "/a/a.txt", "", on).len() == 1
     assert pick("X, ext txt = gui", "/a/a.txt", "", off).len() == 0
     assert pick("!X, ext txt = tty", "/a/a.txt", "", off)[0].command == "tty"
+}
+
+test "else always holds, in file order" {
+    let r = pick("else = fallback\next py = python", "/a/a.py", "", ctx(Vec.new(), false))
+    assert r.len() == 2 && r[0].command == "fallback" && r[1].command == "python"
+    let s = pick("ext py = python\nelse = fallback", "/a/a.py", "", ctx(Vec.new(), false))
+    assert s.len() == 2 && s[0].command == "python" && s[1].command == "fallback"
+}
+
+test "number never filters, and bad lines are skipped" {
+    let text = "# comment\n\nno equals here\nnumber 2, ext txt = two\nnumber 1, ext txt = one"
+    let r = pick(text, "/a/a.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 2 && r[0].command == "two" && r[1].command == "one"
+}
+
+test "ext must match the whole extension" {
+    assert pick("ext c = P", "/a/a.cpp", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("ext ar = P", "/a/a.jar", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("ext jar = P", "/a/a.jar", "", ctx(Vec.new(), false)).len() == 1
+    assert pick("ext gz = GZ", "/a/a.tar.gz", "", ctx(Vec.new(), false))[0].command == "GZ"
+    assert pick("ext xml|json = X", "/a/a.json", "", ctx(Vec.new(), false)).len() == 1
+}
+
+test "the file extension is lowercased but the pattern is not" {
+    assert pick("ext jpg = P", "/a/A.JPG", "", ctx(Vec.new(), false)).len() == 1
+    assert pick("ext JPG = P", "/a/A.JPG", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "name is a search and is case-sensitive" {
+    assert pick("name foo = P", "/a/xfoobar", "", ctx(Vec.new(), false)).len() == 1
+    assert pick("name FOO = P", "/a/Foobar", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("name foo = P", "/a/Foo.txt", "", ctx(Vec.new(), false)).len() == 0
+}
+
+test "a negated extension holds for a file with no extension" {
+    assert pick("!ext xml|json = NOT", "/a/noext", "", ctx(Vec.new(), false))[0].command == "NOT"
+}
+
+test "a leading dot is not an extension" {
+    assert pick("ext bashrc = B", "/home/.bashrc", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("name bashrc = NB", "/home/.bashrc", "", ctx(Vec.new(), false)).len() == 1
+}
+
+test "the condition is split at the first equals sign" {
+    let r = parse_rifle("name a=b = CMD")
+    assert r.len() == 1 && r[0].command == "b = CMD"
+    assert pick("name a=b = CMD", "/a/xb", "", ctx(Vec.new(), false)).len() == 0
+    assert pick("name a=b = CMD", "/a/a=b", "", ctx(Vec.new(), false))[0].command == "b = CMD"
+}
+
+test "flat is not a condition, so its rule never matches" {
+    let r = pick("flat f = FLAT\next txt = T", "/a/a.txt", "", ctx(Vec.new(), false))
+    assert r.len() == 1 && r[0].command == "T"
 }

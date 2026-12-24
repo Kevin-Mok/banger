@@ -1,0 +1,229 @@
+namespace rbcore
+
+/// All span text of one line, joined in order.
+priv fn textprev_line_text(spans: Vec<Span>) -> str {
+    let out: str = std.text.with_capacity(64)
+    for s in spans {
+        out.push(s.text)
+    }
+    out
+}
+
+/// Whether any span in the preview carries a non-default colour.
+priv fn textprev_has_color(lines: Vec<Vec<Span>>) -> bool {
+    for sp in lines {
+        for s in sp {
+            if s.fg != 0u32 { return true }
+        }
+    }
+    false
+}
+
+/// Every span of every line, joined with a newline.
+priv fn textprev_all_text(lines: Vec<Vec<Span>>) -> str {
+    let out: str = std.text.with_capacity(128)
+    let first: bool = true
+    for sp in lines {
+        if !first {
+            out.push("\n")
+        }
+        out.push(textprev_line_text(sp))
+        first = false
+    }
+    out
+}
+
+test "sgr reset returns the following text to the default style" {
+    let bytes = std.bytes.of_str("a\x1b[31mb\x1b[0mc")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert lines.len() == 1u64
+    let sp: Vec<Span> = lines[0]
+    assert sp.len() == 3u64
+    assert sp[0].text == "a"
+    assert sp[0].fg == 0u32
+    assert sp[1].text == "b"
+    assert sp[1].fg == 0x01CD0000u32
+    assert sp[2].text == "c"
+    assert sp[2].fg == 0u32
+}
+
+test "sgr handles 16 colours, bold and bright" {
+    let bold = std.bytes.of_str("\x1b[1;32mw")
+    let a: Vec<Vec<Span>> = parse_sgr(bold.view_of())
+    assert a[0][0].text == "w"
+    assert a[0][0].fg == 0x0100CD00u32
+    assert a[0][0].bold
+    let bright = std.bytes.of_str("\x1b[91mv")
+    let b: Vec<Vec<Span>> = parse_sgr(bright.view_of())
+    assert b[0][0].fg == 0x01FF0000u32
+    assert !b[0][0].bold
+}
+
+test "sgr handles 256-colour indices" {
+    let cube = std.bytes.of_str("\x1b[38;5;196mx")
+    let a: Vec<Vec<Span>> = parse_sgr(cube.view_of())
+    assert a[0][0].fg == 0x01FF0000u32
+    let grey = std.bytes.of_str("\x1b[38;5;232my")
+    let b: Vec<Vec<Span>> = parse_sgr(grey.view_of())
+    assert b[0][0].fg == 0x01080808u32
+}
+
+test "sgr handles true colour" {
+    let bytes = std.bytes.of_str("\x1b[38;2;1;2;3mx")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert lines[0][0].fg == 0x01010203u32
+}
+
+test "sgr italic and its resets" {
+    let bytes = std.bytes.of_str("\x1b[3ma\x1b[23mb\x1b[1mc\x1b[22md")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert lines[0].len() == 4u64
+    assert lines[0][0].text == "a"
+    assert lines[0][0].italic
+    assert !lines[0][1].italic
+    assert lines[0][2].bold
+    assert !lines[0][3].bold
+}
+
+test "sgr keeps multi-byte text intact" {
+    let bytes = std.bytes.of_str("\x1b[31mé中\x1b[0m!")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert lines[0].len() == 2u64
+    assert lines[0][0].text == "é中"
+    assert lines[0][0].fg == 0x01CD0000u32
+    assert lines[0][1].text == "!"
+    assert lines[0][1].fg == 0u32
+}
+
+test "a file cannot inject escape codes through a preview" {
+    let bytes = std.bytes.of_str("\x1b]0;evil\x07hi\x1b[2J\x1b[31mred\x1b(B")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert lines.len() == 1u64
+    let all: str = textprev_all_text(lines)
+    assert all == "hired"
+    assert !all.contains("\x1b")
+    let sp: Vec<Span> = parse_sgr(bytes.view_of())[0]
+    assert sp[0].fg == 0u32
+    assert sp[1].fg == 0x01CD0000u32
+}
+
+test "pick_tool sends python to bbat" {
+    assert pick_tool("main.py", 10u64) is .Bbat
+    assert pick_tool("stub.PYI", 10u64) is .Bbat
+}
+
+test "pick_tool sends small json to bjq and large json to bbat" {
+    assert pick_tool("data.json", 2097152u64) is .Bjq
+    assert pick_tool("data.json", 2097153u64) is .Bbat
+}
+
+test "pick_tool sends markdown to bmd" {
+    assert pick_tool("notes.md", 10u64) is .Bmd
+    assert pick_tool("README.MARKDOWN", 10u64) is .Bmd
+}
+
+test "pick_tool sends languages bbat lacks to bat" {
+    assert pick_tool("init.lua", 10u64) is .Bat
+    assert pick_tool("main.rb", 10u64) is .Bat
+    assert pick_tool("paper.tex", 10u64) is .Bat
+}
+
+test "pick_tool is case-insensitive and knows whole names" {
+    assert pick_tool("Makefile", 10u64) is .Bbat
+    assert pick_tool("Dockerfile", 10u64) is .Bbat
+    assert pick_tool("notes.txt", 10u64) is .Plain
+    assert pick_tool("no-extension", 10u64) is .Plain
+    assert pick_tool("mystery.qqq", 10u64) is .Plain
+}
+
+test "text_preview highlights a python file" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-py")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "sample.py")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("def f():\n    return 1\n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert !truncated
+                assert lines.len() == 2u64
+                assert textprev_line_text(lines[0]).contains("def")
+                assert textprev_line_text(lines[1]).contains("return")
+                assert textprev_has_color(lines)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "text_preview shows type and size for a binary file" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-bin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "picture.png")?
+        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+        raw.push_bytes([0x89u8, 0x50u8, 0x4eu8, 0x47u8])
+        raw.push_bytes([0x0du8, 0x0au8])
+        raw.push_byte(0u8)
+        raw.push_byte(0xffu8)
+        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(move raw))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Message { text } => {
+                assert text.starts_with("binary png")
+                assert text.ends_with("8 bytes")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "text_preview falls back to plain text on broken json" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-json")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "broken.json")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("{\"a\": \n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert !truncated
+                assert textprev_all_text(lines).contains("\"a\"")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "text_preview caps rows and reports truncation" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-rows")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "many.txt")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("l1\nl2\nl3\nl4\n"))?
+        let preview: Preview = text_preview(path, 80u16, 2u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert truncated
+                assert lines.len() == 2u64
+                assert textprev_line_text(lines[1]) == "l2"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "text_preview fails with the path when the file is missing" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-miss")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let missing: str = std.r#test.TempDir.join(td, "gone.txt")?
+        let failed: bool = try {
+            let _ = text_preview(missing, 80u16, 10u16)?
+            false
+        } catch {
+            std.sys.IoError { .. } => true,
+        }
+        assert failed
+    }
+}

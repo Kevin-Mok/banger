@@ -1,0 +1,155 @@
+namespace rbcore
+
+/// Decodes hex text such as "ffd8" into bytes.
+fn nib(c: u8) -> u8 { if c >= 97 { c - 87 } else { c - 48 } }
+
+fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for i in 0..s.len() / 2 {
+        out.push(nib(s.byte(2 * i)) * 16 + nib(s.byte(2 * i + 1)))
+    }
+    out
+}
+
+/// A JPEG that holds only an EXIF APP1 segment with one orientation tag. `o` is one hex digit pair, "01" to "09".
+fn exif_jpeg(o: str) -> Vec<u8> {
+    hex("ffd8ffe1002245786966000049492a000800000001001201030001000000${o}00000000000000")
+}
+
+/// Whether `needle` occurs in `hay`.
+fn has(hay: [u8], needle: str) -> bool {
+    let found = false
+    let n = needle.len()
+    if hay.len() < n { return false }
+    for i in 0..hay.len() - n + 1 {
+        let same = true
+        for j in 0..n {
+            if hay[i + j] != needle.byte(j) { same = false }
+        }
+        if same { found = true }
+    }
+    found
+}
+
+/// A 40 x 30 grayscale PNG.
+fn small_png() -> Vec<u8> {
+    hex("89504e470d0a1a0a0000000d49484452000000280000001e08000000007bb603010000001849444154789c63682012308c2a1c5538aa7054e160560800c13d581ff6dc9e710000000049454e44ae426082")
+}
+
+fn touch(path: str, secs: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("touch")
+    std.sys.arg(mut c, "-d")
+    std.sys.arg(mut c, "@$secs")
+    std.sys.arg(mut c, "--")
+    std.sys.arg(mut c, path)
+    let _ = std.sys.Process.run(c)?
+}
+
+test "md5 of the empty string" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("")) == "d41d8cd98f00b204e9800998ecf8427e" } }
+test "md5 of a" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("a")) == "0cc175b9c0f1b6a831c399e269772661" } }
+test "md5 of abc" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("abc")) == "900150983cd24fb0d6963f7d28e17f72" } }
+test "md5 of message digest" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("message digest")) == "f96b697d7cb7938d525a2f31aaf161d0" } }
+test "md5 of the lowercase alphabet" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("abcdefghijklmnopqrstuvwxyz")) == "c3fcd3d76192e4007dfb496cca67e13b" } }
+test "md5 of alphanumerics" { provide { std.sys.Host } { assert md5_hex(std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")) == "d174ab98d277d9f5a5611c2c9f419d9f" } }
+test "md5 of eight repeats of 1234567890" {
+    provide { std.sys.Host } {
+        assert md5_hex(std.bytes.of_str("12345678901234567890123456789012345678901234567890123456789012345678901234567890")) == "57edf4a22be3c955ac49da2e2107b67a"
+    }
+}
+
+test "thumb path uses the URI of a path with a space and e-acute" {
+    provide { std.sys.Host } {
+        assert thumb_path("/c", "/x/a b/é.jpg", 256) == "/c/large/bf4cc6c4d2942d2a7e49fc73638447c0.png"
+    }
+}
+
+test "thumb path folder follows the edge" {
+    provide { std.sys.Host } {
+        assert thumb_path("/c", "/x/a.jpg", 512) == "/c/x-large/${md5_hex(std.bytes.of_str("file:///x/a.jpg"))}.png"
+        assert thumb_path("/c", "/x/a.jpg", 1024) == "/c/xx-large/${md5_hex(std.bytes.of_str("file:///x/a.jpg"))}.png"
+    }
+}
+
+test "exif orientation reads tags 1 to 8 and defaults to 1" {
+    provide { std.sys.Host } {
+        for o in 1u8..=8u8 {
+            assert exif_orientation(exif_jpeg("0$o")) == o
+        }
+        assert exif_orientation(hex("ffd8ffd9")) == 1u8
+    }
+}
+
+test "thumb_ready is none without a thumbnail" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-none")?
+        defer t.close() ?? ()
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        assert thumb_ready(t.join("cache")?, src, 256) is .None
+    }
+}
+
+test "make_thumb writes a private PNG with URI and MTime and thumb_ready finds it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-write")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a b.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        let out = make_thumb(cache, src, 256)?
+        assert out == thumb_path(cache, src, 256)
+        assert thumb_ready(cache, src, 256) is .Some(_)
+        let bytes = std.sys.Fs.read(out)?
+        assert has(bytes, "Thumb::URI") && has(bytes, "a%20b.png")
+        assert has(bytes, "Thumb::MTime")
+        let st = std.sys.Fs.lstat(out)?
+        assert (st.mode & 511) == 384
+    }
+}
+
+test "a thumbnail older than its file is stale" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-stale")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        let _ = make_thumb(cache, src, 256)?
+        touch(src, "1000000000")?
+        assert thumb_ready(cache, src, 256) is .None
+    }
+}
+
+test "make_thumb never enlarges a small image" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-small")?
+        defer t.close() ?? ()
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        let out = make_thumb(t.join("cache")?, src, 1024)?
+        let thumb = image.decode(std.sys.Fs.read(out)?, image.Caps.default())?
+        assert thumb.w == 40 && thumb.h == 30
+    }
+}
+
+test "a truncated JPEG fails" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-trunc")?
+        defer t.close() ?? ()
+        let src = t.join("a.jpg")?
+        std.sys.Fs.write_atomic(src, hex("ffd8ffe000104a464946"))?
+        let r = try make_thumb(t.join("cache")?, src, 256)
+        assert r.is_err()
+    }
+}
+
+test "an empty file fails" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-empty")?
+        defer t.close() ?? ()
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, hex(""))?
+        let r = try make_thumb(t.join("cache")?, src, 256)
+        assert r.is_err()
+    }
+}

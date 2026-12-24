@@ -55,9 +55,11 @@ pub fn send(mut out: std.bytes.Bytes, id: u32, png: str) {
     }
 }
 
-/// `col` and `row` start at 0.
+/// `col` and `row` start at 0. `cols` and `rows` come from `fit`; a 0 is left out, and Kitty works out that side.
 pub fn show(mut out: std.bytes.Bytes, id: u32, col: u16, row: u16, cols: u16, rows: u16) {
-    out.push_str("\x1b7\x1b[${row.to_u64() + 1};${col.to_u64() + 1}H\x1b_Ga=p,i=${id},p=1,c=${cols},r=${rows},C=1,q=2\x1b\\\x1b8")
+    let c = if cols > 0 { ",c=$cols" } else { "" }
+    let r = if rows > 0 { ",r=$rows" } else { "" }
+    out.push_str("\x1b7\x1b[${row.to_u64() + 1};${col.to_u64() + 1}H\x1b_Ga=p,i=${id},p=1${c}${r},C=1,q=2\x1b\\\x1b8")
 }
 
 /// Lowercase `d=i` removes the placements and keeps the image data.
@@ -70,24 +72,14 @@ pub fn free(mut out: std.bytes.Bytes, id: u32) {
     out.push_str("\x1b_Ga=d,d=I,i=${id},q=2\x1b\\")
 }
 
-/// The size in cells that shows the whole image without enlarging it.
+/// The size in cells to give `show`: only the side that limits the image, or (0, 0) when it fits as it is.
+/// Naming both sides would stretch the image to whole cells. The box must not be empty.
 pub fn fit(w: u32, h: u32, cols: u16, rows: u16, cell_w: u16, cell_h: u16) -> (u16, u16) {
-    if w == 0 || h == 0 { return (0, 0) }
     // Without the cell size, the best guess is to fill the box.
     if cell_w == 0 || cell_h == 0 { return (cols, rows) }
-    let w64 = w.to_u64()
-    let h64 = h.to_u64()
     let box_w = cols.to_u64() * cell_w.to_u64()
     let box_h = rows.to_u64() * cell_h.to_u64()
-    // Wider than the box (compare w/h with box_w/box_h without dividing) means the width limits.
-    let (dw, dh) = if w64 <= box_w && h64 <= box_h {
-        (w64, h64)
-    } else if w64 * box_h > h64 * box_w {
-        (box_w, h64 * box_w / w64)
-    } else {
-        (w64 * box_h / h64, box_h)
-    }
-    let c = std.num.min(std.num.max((dw + cell_w.to_u64() - 1) / cell_w.to_u64(), 1), std.num.max(cols.to_u64(), 1))
-    let r = std.num.min(std.num.max((dh + cell_h.to_u64() - 1) / cell_h.to_u64(), 1), std.num.max(rows.to_u64(), 1))
-    (c.to_u16(), r.to_u16())
+    if w.to_u64() <= box_w && h.to_u64() <= box_h { return (0, 0) }
+    // Compares w/h with box_w/box_h without dividing.
+    if w.to_u64() * box_h > h.to_u64() * box_w { (cols, 0) } else { (0, rows) }
 }

@@ -40,6 +40,18 @@ test "show moves to 1-based row and column, places 10x4 cells, and restores the 
     assert out.to_str()? == "\x1b7\x1b[4;3H\x1b_Ga=p,i=7,p=1,c=10,r=4,C=1,q=2\x1b\\\x1b8"
 }
 
+test "show sends only the limiting side, so kitty keeps the shape" {
+    let out = std.bytes.Bytes.new()
+    show(mut out, 7, 0, 0, 10, 0)
+    assert out.to_str()? == "\x1b7\x1b[1;1H\x1b_Ga=p,i=7,p=1,c=10,C=1,q=2\x1b\\\x1b8"
+    out.clear()
+    show(mut out, 7, 0, 0, 0, 4)
+    assert out.to_str()? == "\x1b7\x1b[1;1H\x1b_Ga=p,i=7,p=1,r=4,C=1,q=2\x1b\\\x1b8"
+    out.clear()
+    show(mut out, 7, 0, 0, 0, 0)
+    assert out.to_str()? == "\x1b7\x1b[1;1H\x1b_Ga=p,i=7,p=1,C=1,q=2\x1b\\\x1b8"
+}
+
 test "show at column 0 and row 0 moves to 1;1" {
     let out = std.bytes.Bytes.new()
     show(mut out, 9, 0, 0, 1, 1)
@@ -59,33 +71,31 @@ test "free deletes the data with uppercase d=I" {
 }
 
 test "fit keeps a small image at its natural cell size" {
-    // 100x50 px in 10x20 px cells is 10x3 cells, and the 80x24 box is bigger.
-    assert fit(100, 50, 80, 24, 10, 20) == (10, 3)
+    // Naming 10x3 cells would stretch 50 px to 60 px, so neither side is named.
+    assert fit(100, 50, 80, 24, 10, 20) == (0, 0)
 }
 
 test "fit never enlarges an image that already fits exactly" {
-    assert fit(10, 20, 80, 24, 10, 20) == (1, 1)
+    assert fit(800, 480, 80, 24, 10, 20) == (0, 0)
 }
 
 test "fit scales a tall image down to the box height" {
-    // Box is 800x480 px. Height limits: 100x1000 becomes 48x480 px, which is 5x24 cells.
-    assert fit(100, 1000, 80, 24, 10, 20) == (5, 24)
+    // Box is 800x480 px. Height limits: 100x1000 becomes 48x480 px, so only the rows are named.
+    assert fit(100, 1000, 80, 24, 10, 20) == (0, 24)
 }
 
 test "fit scales a wide image down to the box width" {
-    // Box is 800x480 px. Width limits: 4000x1000 becomes 800x200 px, which is 80x10 cells.
-    assert fit(4000, 1000, 80, 24, 10, 20) == (80, 10)
+    // Box is 800x480 px. Width limits: 4000x1000 becomes 800x200 px, so only the columns are named.
+    assert fit(4000, 1000, 80, 24, 10, 20) == (80, 0)
 }
 
-test "fit never returns 0 for a real image" {
-    // 1x1000000 px in a 800x480 px box would be 0 cells wide without the floor.
-    assert fit(1, 1000000, 80, 24, 10, 20) == (1, 24)
+test "fit of an extremely thin image names its long side" {
+    assert fit(1, 1000000, 80, 24, 10, 20) == (0, 24)
 }
 
 test "fit handles sizes near u32 max without overflow" {
-    // Box is 65535x65535 cells, which is 4294836225 px wide. The image is wider, so
-    // width limits: the height rounds to 0 px and is floored to 1 cell.
-    assert fit(4294967295, 1, 65535, 65535, 65535, 65535) == (65535, 1)
+    // Box is 65535x65535 cells, which is 4294836225 px wide. The image is wider, so width limits.
+    assert fit(4294967295, 1, 65535, 65535, 65535, 65535) == (65535, 0)
 }
 
 test "fit with a zero cell size fills the box and does not divide by zero" {

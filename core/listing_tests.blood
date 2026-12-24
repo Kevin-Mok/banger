@@ -1,0 +1,183 @@
+namespace rbcore
+
+fn file_at(move name: str, size: u64, mtime: i64) -> Entry {
+    Entry { name: name, kind: .File, size: size, mtime_ns: mtime }
+}
+
+fn v1(move a: Entry) -> Vec<Entry> { let v: Vec<Entry> = Vec.new(); v.push(move a); v }
+
+fn v2(move a: Entry, move b: Entry) -> Vec<Entry> { let v: Vec<Entry> = Vec.new(); v.push(move a); v.push(move b); v }
+
+fn v3(move a: Entry, move b: Entry, move c: Entry) -> Vec<Entry> {
+    let v: Vec<Entry> = Vec.new();
+    v.push(move a); v.push(move b); v.push(move c);
+    v
+}
+
+fn names_of(move es: Vec<Entry>) -> str {
+    let out: Vec<str> = Vec.new();
+    for i in 0..es.len() { out.push(es[i].name.clone()) }
+    std.text.join(out, ",")
+}
+
+fn sorted(move es: Vec<Entry>, o: ListOptions) -> str {
+    sort_entries(mut es, o);
+    names_of(es)
+}
+
+fn fresh_root(prefix: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let d = std.r#test.TempDir.with_prefix(prefix)?;
+    std.r#test.TempDir.keep(move d)
+}
+
+test "natural order puts 2 before 10" {
+    assert sorted(v3(file_at("f10", 0, 0), file_at("f2", 0, 0), file_at("f1", 0, 0)), ListOptions {}) == "f1,f2,f10"
+}
+
+test "basename order ignores case by default" {
+    let es = v3(file_at("B", 0, 0), file_at("a", 0, 0), file_at("c", 0, 0));
+    assert sorted(es, ListOptions { sort: .Basename }) == "a,B,c"
+}
+
+test "basename order is case sensitive when asked" {
+    let es = v3(file_at("B", 0, 0), file_at("a", 0, 0), file_at("c", 0, 0));
+    assert sorted(es, ListOptions { sort: .Basename, ignore_case: false }) == "B,a,c"
+}
+
+test "size order is smallest first" {
+    let es = v3(file_at("x", 5, 0), file_at("y", 1, 0), file_at("z", 3, 0));
+    assert sorted(es, ListOptions { sort: .Size }) == "y,z,x"
+}
+
+test "mtime order is oldest first" {
+    let es = v3(file_at("x", 0, 30), file_at("y", 0, 10), file_at("z", 0, 20));
+    assert sorted(es, ListOptions { sort: .Mtime }) == "y,z,x"
+}
+
+test "ctime order uses the change time" {
+    let a = Entry { name: "a", kind: .File, ctime_ns: 9, mtime_ns: 1 };
+    let b = Entry { name: "b", kind: .File, ctime_ns: 2, mtime_ns: 9 };
+    assert sorted(v2(move a, move b), ListOptions { sort: .Ctime }) == "b,a"
+}
+
+test "type order is by kind, then name" {
+    let d = Entry { name: "a", kind: .Dir };
+    let f = file_at("b", 0, 0);
+    assert sorted(v2(move d, f), ListOptions { sort: .Type, dirs_first: false }) == "b,a"
+}
+
+test "extension order puts no extension first" {
+    let es = v3(file_at("x.c", 0, 0), file_at("y.a", 0, 0), file_at("z", 0, 0));
+    assert sorted(es, ListOptions { sort: .Extension }) == "z,y.a,x.c"
+}
+
+test "reverse keeps folders first" {
+    let d = Entry { name: "d", kind: .Dir };
+    let es = v3(move d, file_at("a", 0, 0), file_at("b", 0, 0));
+    assert sorted(es, ListOptions { sort: .Basename, reverse: true }) == "d,b,a"
+}
+
+test "folders are mixed in when dirs_first is off" {
+    let d = Entry { name: "b", kind: .Dir };
+    let es = v2(move d, file_at("a", 0, 0));
+    assert sorted(es, ListOptions { sort: .Basename, dirs_first: false }) == "a,b"
+}
+
+test "dotfiles are hidden by default" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-hidden")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "v"), "x")?;
+        assert names_of(list_dir(root.clone(), ListOptions {})?) == "v"
+    }
+}
+
+test "show_hidden lists dotfiles and marks them hidden" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-shown")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
+        let es = list_dir(root.clone(), ListOptions { show_hidden: true })?;
+        assert es.len() == 1 && es[0].hidden
+    }
+}
+
+test "hidden_re hides matching names" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-re")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "keep"), "x")?;
+        assert names_of(list_dir(root.clone(), ListOptions { hidden_re: "^tmp" })?) == "keep"
+    }
+}
+
+test "filter keeps only names that contain the text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-filter")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "xaby"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "q"), "x")?;
+        assert names_of(list_dir(root.clone(), ListOptions { filter: "ab" })?) == "xaby"
+    }
+}
+
+test "a broken link is LinkBroken and a file link is LinkFile" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-links")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "real"), "x")?;
+        std.sys.Fs.symlink("/no/such/target", std.path.join(root.clone(), "dangling"))?;
+        std.sys.Fs.symlink("real", std.path.join(root.clone(), "alias"))?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename })?;
+        assert names_of(es.clone()) == "alias,dangling,real"
+        assert es[0].kind is .LinkFile && es[1].kind is .LinkBroken
+    }
+}
+
+test "a folder entry reports size 0 and is not counted" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-dirsize")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "sub"))?;
+        std.sys.write_text(std.path.join(root.clone(), "sub/a"), "x")?;
+        let es = list_dir(root.clone(), ListOptions {})?;
+        assert es.len() == 1 && es[0].kind is .Dir && es[0].size == 0
+    }
+}
+
+test "a missing folder is an error" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-missing")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        let r = try list_dir(std.path.join(root.clone(), "nope"), ListOptions {});
+        assert r.is_err()
+    }
+}
+
+test "count_items counts the entries of a folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-count")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "a"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "b"), "x")?;
+        assert count_items(root.clone()) == .Some(2)
+    }
+}
+
+test "human_size prints bytes exactly" {
+    assert human_size(131) == "131 B"
+}
+
+test "human_size prints kilobytes with three digits" {
+    assert human_size(48845) == "47.7 K"
+}
+
+test "human_size rounds large kilobyte values" {
+    assert human_size(571392) == "558 K"
+}
+
+test "human_size prints megabytes" {
+    assert human_size(1897923) == "1.81 M"
+}

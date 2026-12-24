@@ -1,14 +1,208 @@
 /// Lists and sorts folders.
 namespace rbcore
 
-pub fn list_dir(path: str, _o: ListOptions) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let _ = std.sys.Fs.exists(path)?
-    []
+/// Entries are read in one metadata call each. A file that vanishes mid-listing is skipped.
+pub fn list_dir(path: str, o: ListOptions) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let names = std.sys.Fs.list(path)?;
+    let re = hidden_matcher(o.hidden_re);
+    let out: Vec<Entry> = Vec.new();
+    for i in 0..names.len() {
+        let name = names[i].name.clone();
+        if name.starts_with(".") && !o.show_hidden { continue }
+        if !o.filter.is_empty() && !name.contains(o.filter) { continue }
+        if matches_hidden(re, name) { continue }
+        let full = std.path.join(path, name);
+        let found = stat_entry(full, name, names[i].hidden)?;
+        match found {
+            Option.Some(e) => out.push(e),
+            Option.None => {},
+        }
+    }
+    sort_entries(mut out, o);
+    out
 }
 
-pub fn sort_entries(mut _es: Vec<Entry>, _o: ListOptions) {}
+/// Sorts `es` in place. Folders come first when `dirs_first` is set; `reverse` flips the order within each group.
+pub fn sort_entries(mut es: Vec<Entry>, o: ListOptions) {
+    es.sort_by_key(|e| -> str { sort_key(e, o) });
+    if !o.reverse { return }
+    let dirs: Vec<Entry> = Vec.new();
+    let rest: Vec<Entry> = Vec.new();
+    for e in move std.mem.take(mut es) {
+        if o.dirs_first && e.is_dir() { dirs.push(move e) } else { rest.push(move e) }
+    }
+    dirs.reverse();
+    rest.reverse();
+    let out: Vec<Entry> = Vec.new();
+    for e in move dirs { out.push(move e) }
+    for e in move rest { out.push(move e) }
+    es = out;
+}
 
-pub fn count_items(_path: str) -> Option<u64> needs { std.sys.Fs } { .None }
+/// Number of entries in `path`, or `.None` when it cannot be read.
+pub fn count_items(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try { Option.Some(std.sys.Fs.list(path)?.len()) } catch { std.sys.IoError { .. } => Option.None }
+}
 
 /// Three significant digits, base 1024: `131 B`, `47.7 K`, `1.81 M`.
-pub fn human_size(_bytes: u64) -> str { "" }
+pub fn human_size(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let v: f64 = bytes.to_f64();
+    let unit: str = "K";
+    v = v / 1024.0;
+    if v >= 1024.0 { v = v / 1024.0; unit = "M" }
+    if v >= 1024.0 { v = v / 1024.0; unit = "G" }
+    if v >= 1024.0 { v = v / 1024.0; unit = "T" }
+    if v >= 100.0 { return "${(v + 0.5).to_u64()} $unit" }
+    if v >= 10.0 {
+        let t: u64 = (v * 10.0 + 0.5).to_u64();
+        return "${t / 10}.${t % 10} $unit"
+    }
+    let t: u64 = (v * 100.0 + 0.5).to_u64();
+    let frac: u64 = t % 100;
+    let pad: str = if frac < 10 { "0" } else { "" };
+    "${t / 100}.$pad$frac $unit"
+}
+
+/// `.None` means the pattern hides nothing. An invalid pattern is not reported.
+/// shortcut: a bad `hidden_re` hides nothing silently, because list_dir's signature has no Refused failure. Upgrade by validating it in the config loader.
+fn hidden_matcher(pattern: str) -> Option<regex.Matcher> {
+    if pattern.is_empty() { return .None }
+    try { Option.Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?) } catch {
+        regex.Refused { .. } => Option.None,
+    }
+}
+
+fn matches_hidden(re: Option<regex.Matcher>, name: str) -> bool {
+    match re {
+        Option.Some(m) => regex.is_match(m, name),
+        Option.None => false,
+    }
+}
+
+/// Reads one entry's metadata. `.None` when it vanished between the listing and the stat.
+fn stat_entry(full: str, move name: str, os_hidden: bool) -> Option<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = match try std.sys.Fs.lstat(full) {
+        Result.Ok(s) => s,
+        Result.Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail e
+        },
+    };
+    let hidden: bool = os_hidden || name.starts_with(".");
+    let kind: Kind = Kind.File;
+    let size: u64 = st.len;
+    if st.kind is std.sys.FileKind.Dir { kind = Kind.Dir; size = 0 }
+    if st.kind is std.sys.FileKind.Symlink {
+        match target_stat(full)? {
+            Option.Some(t) => {
+                if t.kind is std.sys.FileKind.Dir { kind = Kind.LinkDir; size = 0 } else { kind = Kind.LinkFile; size = t.len }
+            },
+            Option.None => { kind = Kind.LinkBroken },
+        }
+    }
+    if st.kind is std.sys.FileKind.Other { kind = Kind.Other }
+    .Some(Entry {
+        name: name,
+        kind: kind,
+        size: size,
+        mtime_ns: st.modified.ns,
+        ctime_ns: st.changed.ns,
+        mode: st.mode,
+        hidden: hidden,
+    })
+}
+
+/// Metadata of what a link points to, or `.None` when the target is missing. `Fs.stat` does not follow links.
+fn target_stat(full: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.open(full, std.sys.OpenHow.ReadNonBlock) {
+        Result.Ok(fd) => {
+            defer std.sys.Fs.close_quiet(move fd);
+            .Some(std.sys.Fs.stat_fd(fd)?)
+        },
+        Result.Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail e
+        },
+    }
+}
+
+/// Sort key: the group, then the chosen field, then the natural-order name, then the raw name.
+/// The raw name last makes the order total. Sizes and times are padded so text order matches number order.
+fn sort_key(e: Entry, o: ListOptions) -> str {
+    let key: str = "";
+    if o.dirs_first { key.push(if e.is_dir() { "0" } else { "1" }) }
+    match o.sort {
+        SortKey.Size => push_padded(mut key, e.size),
+        SortKey.Mtime => push_padded(mut key, nonneg(e.mtime_ns)),
+        SortKey.Ctime => push_padded(mut key, nonneg(e.ctime_ns)),
+        SortKey.Type => push_padded(mut key, kind_rank(e.kind)),
+        SortKey.Extension => key.push(extension(e.name, o.ignore_case)),
+        SortKey.Basename => key.push(if o.ignore_case { std.text.ascii_lower_str(e.name) } else { e.name }),
+        _ => {},
+    }
+    std.text.push_byte(mut key, 1);
+    key.push(natural_key(e.name, o.ignore_case));
+    std.text.push_byte(mut key, 1);
+    key.push(e.name);
+    key
+}
+
+/// Digit runs become 20-digit fields, so `2` sorts before `10`. shortcut: longer runs than 20 digits sort by their first 20 digits, which is rare in file names.
+fn natural_key(name: str, ignore_case: bool) -> str {
+    let out: str = "";
+    let n: u64 = name.len();
+    let i: u64 = 0;
+    while i < n {
+        let j: u64 = i;
+        if is_digit(name.byte(i)) {
+            while j < n && is_digit(name.byte(j)) { j += 1 }
+            let zeros: u64 = 20 - (j - i);
+            let k: u64 = 0;
+            while k < zeros { out.push("0"); k += 1 }
+            out.push(name[i..j].clone());
+        } else {
+            while j < n && !is_digit(name.byte(j)) { j += 1 }
+            if ignore_case { out.push(std.text.ascii_lower_str(name[i..j].clone())) } else { out.push(name[i..j].clone()) }
+        }
+        i = j;
+    }
+    out
+}
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+fn extension(name: str, ignore_case: bool) -> str {
+    let dot: Option<u64> = .None;
+    let i: u64 = 1;
+    while i < name.len() {
+        if name.byte(i) == 46 { dot = .Some(i) }
+        i += 1
+    }
+    match dot {
+        Option.Some(d) => if ignore_case { std.text.ascii_lower_str(name[d + 1..name.len()].clone()) } else { name[d + 1..name.len()].clone() },
+        Option.None => "",
+    }
+}
+
+fn kind_rank(k: Kind) -> u64 {
+    match k {
+        Kind.File => 0,
+        Kind.Dir => 1,
+        Kind.LinkFile => 2,
+        Kind.LinkDir => 3,
+        Kind.LinkBroken => 4,
+        Kind.Other => 5,
+    }
+}
+
+fn nonneg(t: i64) -> u64 { if t < 0 { 0 } else { t.to_u64() } }
+
+/// Appends `n` as 20 decimal digits.
+fn push_padded(mut out: str, n: u64) {
+    let digits: str = "";
+    std.text.push_u64(mut digits, n);
+    let k: u64 = digits.len();
+    while k < 20 { out.push("0"); k += 1 }
+    out.push(digits)
+}

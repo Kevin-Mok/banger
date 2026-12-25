@@ -1,0 +1,871 @@
+#!/usr/bin/env bash
+# make-fixtures: generate deterministic sample folders for banger checks.
+#
+# Usage:
+#   scripts/make-fixtures DIR [--small|--large]
+#   scripts/make-fixtures --self-test
+#   scripts/make-fixtures --help
+#
+# The script writes only inside DIR (or its own mktemp -d for --self-test).
+# It refuses a DIR that exists and is not empty.  Tool-dependent samples are
+# skipped with a "skip:" message when their tool is missing.
+
+set -euo pipefail
+
+# Fixed timezone and umask keep zip entries and modes predictable.
+export TZ=UTC
+umask 022
+
+MF_TIMESTAMP='2000-01-01T00:00:00Z'
+MF_CHECKS=0
+MF_FAILS=0
+MF_TMP=''
+
+MF_HAVE_FFMPEG=0
+MF_HAVE_CONVERT=0
+MF_HAVE_PYTHON=0
+MF_HAVE_ZIP=0
+MF_HAVE_BSDTAR=0
+MF_HAVE_IDENTIFY=0
+MF_HAVE_FFPROBE=0
+MF_HAVE_PDFINFO=0
+MF_HAVE_UNZIP=0
+MF_HAVE_ZIPINFO=0
+MF_HAVE_FILE=0
+MF_HAVE_MKFIFO=0
+
+fx_self_path() {
+    local src=${BASH_SOURCE[0]}
+    local dir
+    dir=$(cd -- "$(dirname -- "$src")" && pwd)
+    printf '%s/%s\n' "$dir" "$(basename -- "$src")"
+}
+MF_SELF=$(fx_self_path)
+
+fx_usage() {
+    cat <<'EOF'
+Usage: scripts/make-fixtures DIR [--small|--large]
+       scripts/make-fixtures --self-test
+       scripts/make-fixtures --help
+
+Generate deterministic fixtures under DIR.
+
+  DIR        must be absent, empty, or an empty directory
+  --small    default set (155 screenshots, 3,459-entry folder, samples, media)
+  --large    also add a folder of 100,000 empty files
+  --self-test  generate the small set twice in a mktemp -d, check it, then
+               remove it and print "PASS make-fixtures N checks"
+
+Output tree:
+  screenshots/      155 PNG pictures, 1920x1080, all different
+  many-3459/        3,459 empty files
+  many-100000/      100,000 empty files (--large only)
+  samples/          sample.py, sample.json, sample.md, sample.lua, sample.rs, sample.sh
+  photos/           orientation-1.jpg ... orientation-8.jpg (EXIF 1..8)
+  hostile/          spaces, quotes, ';', leading '-', newline, '%s', wide characters,
+                    255 bytes, escape codes, a broken link, a link loop, a FIFO
+  video.mp4         short video
+  document.pdf      12-page PDF
+  archive.zip       zip of two sample files
+
+Missing tools are reported as "skip:" and their samples are left out.
+EOF
+}
+
+fx_die() {
+    printf 'make-fixtures: %s\n' "$*" >&2
+    exit 2
+}
+
+fx_skip() {
+    printf 'skip: %s\n' "$*" >&2
+}
+
+fx_need() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+fx_probe_tools() {
+    if fx_need ffmpeg; then MF_HAVE_FFMPEG=1; fi
+    if fx_need convert; then MF_HAVE_CONVERT=1; fi
+    if fx_need python3; then MF_HAVE_PYTHON=1; fi
+    if fx_need zip; then MF_HAVE_ZIP=1; fi
+    if fx_need bsdtar; then MF_HAVE_BSDTAR=1; fi
+    if fx_need identify; then MF_HAVE_IDENTIFY=1; fi
+    if fx_need ffprobe; then MF_HAVE_FFPROBE=1; fi
+    if fx_need pdfinfo; then MF_HAVE_PDFINFO=1; fi
+    if fx_need unzip; then MF_HAVE_UNZIP=1; fi
+    if fx_need zipinfo; then MF_HAVE_ZIPINFO=1; fi
+    if fx_need file; then MF_HAVE_FILE=1; fi
+    if fx_need mkfifo; then MF_HAVE_MKFIFO=1; fi
+}
+
+fx_prepare_dir() {
+    local d=$1
+    if [ -e "$d" ] || [ -L "$d" ]; then
+        if [ ! -d "$d" ]; then
+            fx_die "not a directory: $d"
+        fi
+        if [ -n "$(find "$d" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+            fx_die "refusing to use non-empty DIR: $d"
+        fi
+    else
+        mkdir -p -- "$d"
+    fi
+}
+
+# One deterministic picture per index, used when ffmpeg is unavailable.
+# A solid base keeps this fast enough for the 155-image small set.
+fx_shot_one() {
+    local d=$1 i=$2
+    local r g b c1 x y w h name
+    r=$(( (i * 37 + 20) % 200 + 20 ))
+    g=$(( (i * 71 + 40) % 200 + 20 ))
+    b=$(( (i * 113 + 60) % 200 + 20 ))
+    c1=$(printf '#%02x%02x%02x' "$r" "$g" "$b")
+    x=$(( 300 + (i * 29) % 900 ))
+    y=$(( 200 + (i * 41) % 500 ))
+    w=$(( 400 + (i * 53) % 500 ))
+    h=$(( 200 + (i * 31) % 300 ))
+    name=$(printf 'screenshot-%03d.png' "$i")
+    convert -size 1920x1080 "xc:${c1}" \
+        -fill '#16181b' -draw 'rectangle 0,0 420,1080' \
+        -fill '#f0f0f0' -draw 'rectangle 460,80 1800,120' \
+        -fill '#4c8dff' -draw "rectangle ${x},${y} $((x + w)),$((y + h))" \
+        -depth 8 -define png:compression-level=1 -strip \
+        "$d/$name"
+}
+
+# 155 distinct PNG pictures of 1920x1080.  Deterministic on this machine.
+fx_screenshots() {
+    local d=$1
+    local n=155
+    mkdir -p -- "$d"
+    if [ "$MF_HAVE_FFMPEG" = 1 ]; then
+        if ( cd -- "$d" && ffmpeg -y -v error \
+            -f lavfi -i "testsrc2=size=1920x1080:rate=${n}" \
+            -frames:v "$n" -start_number 1 \
+            'screenshot-%03d.png' 2>/dev/null ); then
+            return 0
+        fi
+        rm -f -- "$d"/screenshot-*.png
+    fi
+    if [ "$MF_HAVE_CONVERT" = 1 ]; then
+        local jobs
+        jobs=$(nproc 2>/dev/null || printf '4')
+        [ "$jobs" -gt 8 ] && jobs=8
+        export -f fx_shot_one
+        # shellcheck disable=SC2016 # $1 and $2 expand in the invoked bash.
+        seq 1 "$n" | xargs -P "$jobs" -I{} bash -c 'fx_shot_one "$1" "$2"' _ "$d" {} \
+            || fx_die "could not generate screenshots with ImageMagick"
+        return 0
+    fi
+    fx_skip "screenshots (no usable ffmpeg or ImageMagick convert)"
+}
+
+# 3,459 (or 100,000) empty files, created fast and with stable names.
+fx_many() {
+    local d=$1 n=$2 i name
+    mkdir -p -- "$d"
+    for (( i = 1; i <= n; i++ )); do
+        printf -v name 'file-%06d' "$i"
+        : > "$d/$name"
+    done
+}
+
+fx_samples() {
+    local d=$1/samples
+    mkdir -p -- "$d"
+
+    cat > "$d/sample.py" <<'PY'
+#!/usr/bin/env python3
+"""Fixture sample for preview checks."""
+
+
+def greet(name: str) -> str:
+    return f"hello, {name}"
+
+
+if __name__ == "__main__":
+    print(greet("banger"))
+PY
+
+    cat > "$d/sample.json" <<'JSON'
+{
+  "name": "banger",
+  "fixture": true,
+  "items": [1, 2, 3],
+  "nested": {"key": "value"}
+}
+JSON
+
+    cat > "$d/sample.md" <<'MD'
+# Fixture sample
+
+A short **Markdown** file for preview checks.
+
+- one
+- two
+
+```sh
+echo banger
+```
+MD
+
+    cat > "$d/sample.lua" <<'LUA'
+-- Fixture sample for preview checks.
+local function greet(name)
+  return "hello, " .. name
+end
+print(greet("banger"))
+LUA
+
+    cat > "$d/sample.rs" <<'RUST'
+// Fixture sample for preview checks.
+fn main() {
+    let name = "banger";
+    println!("hello, {name}");
+}
+RUST
+
+    cat > "$d/sample.sh" <<'SH'
+#!/usr/bin/env sh
+# Fixture sample for preview checks.
+name="banger"
+printf 'hello, %s\n' "$name"
+SH
+}
+
+# Base JPEG, then a minimal EXIF APP1 segment with orientation 1..8.
+fx_photos() {
+    local d=$1/photos
+    local base
+    mkdir -p -- "$d"
+    base=$d/base.jpg
+    if [ "$MF_HAVE_FFMPEG" = 1 ]; then
+        if ! ffmpeg -y -v error -f lavfi -i 'testsrc2=size=320x240:rate=1' \
+            -frames:v 1 -q:v 5 "$base" 2>/dev/null; then
+            rm -f -- "$base"
+        fi
+    fi
+    if [ ! -s "$base" ] && [ "$MF_HAVE_CONVERT" = 1 ]; then
+        convert -size 320x240 'gradient:#203040-#a0c0e0' -quality 85 "$base" \
+            || rm -f -- "$base"
+    fi
+    if [ ! -s "$base" ]; then
+        rm -f -- "$base"
+        fx_skip "JPEG orientations (no usable ffmpeg or ImageMagick convert)"
+        return 0
+    fi
+    if [ "$MF_HAVE_PYTHON" != 1 ]; then
+        rm -f -- "$base"
+        fx_skip "JPEG orientations (python3 not found)"
+        return 0
+    fi
+    if ! python3 - "$base" "$d" <<'PY'
+import struct
+import sys
+
+base_path, out_dir = sys.argv[1], sys.argv[2]
+data = open(base_path, 'rb').read()
+
+
+def app1(orientation):
+    tiff = b'II' + struct.pack('<H', 42) + struct.pack('<I', 8)
+    ifd = (
+        struct.pack('<H', 1)
+        + struct.pack('<HHI', 0x0112, 3, 1)
+        + struct.pack('<H', orientation)
+        + b'\x00\x00'
+        + struct.pack('<I', 0)
+    )
+    payload = b'Exif\x00\x00' + tiff + ifd
+    return b'\xff\xe1' + struct.pack('>H', len(payload) + 2) + payload
+
+
+for orientation in range(1, 9):
+    out = data[:2] + app1(orientation) + data[2:]
+    path = '%s/orientation-%d.jpg' % (out_dir, orientation)
+    with open(path, 'wb') as handle:
+        handle.write(out)
+PY
+    then
+        rm -f -- "$base" "$d"/orientation-*.jpg
+        fx_skip "JPEG orientations (python3 failed)"
+        return 0
+    fi
+    rm -f -- "$base"
+}
+
+fx_video() {
+    local d=$1
+    if [ "$MF_HAVE_FFMPEG" != 1 ]; then
+        fx_skip "video (ffmpeg not found)"
+        return 0
+    fi
+    if ! ffmpeg -y -v error -f lavfi -i 'testsrc2=size=320x240:rate=10' \
+        -t 2 -c:v mpeg4 -q:v 5 -pix_fmt yuv420p \
+        -fflags +bitexact -flags +bitexact "$d/video.mp4" 2>/dev/null; then
+        rm -f -- "$d/video.mp4"
+        fx_skip "video (ffmpeg could not encode mpeg4)"
+    fi
+}
+
+fx_pdf() {
+    local d=$1
+    if [ "$MF_HAVE_PYTHON" != 1 ]; then
+        fx_skip "PDF (python3 not found)"
+        return 0
+    fi
+    if ! python3 - "$d/document.pdf" <<'PY'
+import sys
+
+pages = 12
+content_id = 3 + pages
+font_id = content_id + 1
+kids = ' '.join('%d 0 R' % (3 + i) for i in range(pages))
+objects = [
+    b'<< /Type /Catalog /Pages 2 0 R >>',
+    ('<< /Type /Pages /Kids [%s] /Count %d >>' % (kids, pages)).encode(),
+]
+for _ in range(pages):
+    objects.append(
+        (
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+            '/Contents %d 0 R /Resources << /Font << /F1 %d 0 R >> >> >>'
+            % (content_id, font_id)
+        ).encode()
+    )
+stream = (
+    b'0.06 0.07 0.08 rg 0 0 612 792 re f '
+    b'0.30 0.55 1.00 rg 40 700 200 12 re f '
+    b'1 1 1 rg BT /F1 24 Tf 40 620 Td (banger fixture) Tj ET\n'
+)
+objects.append(
+    b'<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n'
+    + stream + b'endstream'
+)
+objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+
+out = bytearray(b'%PDF-1.4\n')
+offsets = []
+for number, obj in enumerate(objects, 1):
+    offsets.append(len(out))
+    out += ('%d 0 obj\n' % number).encode() + obj + b'\nendobj\n'
+xref = len(out)
+out += ('xref\n0 %d\n' % (len(objects) + 1)).encode()
+out += b'0000000000 65535 f \n'
+for offset in offsets:
+    out += ('%010d 00000 n \n' % offset).encode()
+out += (
+    'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+    % (len(objects) + 1, xref)
+).encode()
+with open(sys.argv[1], 'wb') as handle:
+    handle.write(out)
+PY
+    then
+        rm -f -- "$d/document.pdf"
+        fx_skip "PDF (python3 failed)"
+    fi
+}
+
+fx_zip() {
+    local d=$1
+    # Fixed mtimes make the zip bytes the same on every run.
+    touch -h -d "$MF_TIMESTAMP" -- "$d/samples/sample.py" "$d/samples/sample.md"
+    if [ "$MF_HAVE_ZIP" = 1 ]; then
+        ( cd -- "$d" && zip -X -q archive.zip samples/sample.py samples/sample.md ) \
+            || fx_die "could not create archive.zip"
+        return 0
+    fi
+    if [ "$MF_HAVE_BSDTAR" = 1 ]; then
+        ( cd -- "$d" && bsdtar -a -cf archive.zip samples/sample.py samples/sample.md ) \
+            || fx_die "could not create archive.zip"
+        return 0
+    fi
+    fx_skip "zip (neither zip nor bsdtar found)"
+}
+
+fx_hostile() {
+    local h=$1/hostile
+    local nl esc long
+    mkdir -p -- "$h"
+
+    : > "$h/space name.txt"
+    : > "$h/it's \"double quoted\".txt"
+    : > "$h/semi;colon.txt"
+    : > "$h/-leading-dash.txt"
+    nl=$'line\nbreak.txt'
+    : > "$h/$nl"
+    : > "$h/percent%s.txt"
+    : > "$h/wide-日本語-ファイル.txt"
+    esc=$'esc\033[31mred\033[0m.txt'
+    : > "$h/$esc"
+
+    long=$(printf '%0251d' 0)
+    long="${long}.txt"
+    : > "$h/$long"
+    MF_NAME_255=$long
+
+    ln -s -- 'missing-target' "$h/broken-link"
+    ln -s -- 'loop-b' "$h/loop-a"
+    ln -s -- 'loop-a' "$h/loop-b"
+
+    if [ "$MF_HAVE_MKFIFO" = 1 ]; then
+        mkfifo -- "$h/fifo-pipe"
+    else
+        fx_skip "FIFO (mkfifo not found)"
+    fi
+}
+
+fx_normalize_times() {
+    local d=$1
+    find "$d" -exec touch -h -d "$MF_TIMESTAMP" -- {} + 2>/dev/null \
+        || fx_die "could not normalize timestamps under $d"
+}
+
+fx_generate() {
+    local dir=$1 mode=$2
+    fx_prepare_dir "$dir"
+    mkdir -p -- "$dir/screenshots" "$dir/many-3459" "$dir/samples" "$dir/photos" "$dir/hostile"
+    fx_screenshots "$dir/screenshots"
+    fx_many "$dir/many-3459" 3459
+    if [ "$mode" = large ]; then
+        fx_many "$dir/many-100000" 100000
+    fi
+    fx_samples "$dir"
+    fx_photos "$dir"
+    fx_video "$dir"
+    fx_pdf "$dir"
+    fx_zip "$dir"
+    fx_hostile "$dir"
+    fx_normalize_times "$dir"
+}
+
+# --- self-test -------------------------------------------------------------
+
+fx_test_ok() {
+    MF_CHECKS=$((MF_CHECKS + 1))
+}
+
+fx_test_no() {
+    MF_CHECKS=$((MF_CHECKS + 1))
+    MF_FAILS=$((MF_FAILS + 1))
+    printf 'FAIL: %s\n' "$*" >&2
+}
+
+# Names, kinds, symlink targets and content hashes, one record per entry.
+fx_test_manifest() {
+    local dir=$1
+    local p rel hash
+    find "$dir" -mindepth 1 -print0 | LC_ALL=C sort -z \
+    | while IFS= read -r -d '' p; do
+        rel=${p#"$dir"/}
+        if [ -L "$p" ]; then
+            printf 'L\t%s\t%s\n' "$rel" "$(readlink -- "$p")"
+        elif [ -p "$p" ]; then
+            printf 'P\t%s\n' "$rel"
+        elif [ -d "$p" ]; then
+            printf 'D\t%s\n' "$rel"
+        elif [ -f "$p" ]; then
+            if [ -s "$p" ]; then
+                hash=$(md5sum -- "$p" | cut -d' ' -f1)
+                printf 'F\t%s\t%s\n' "$rel" "$hash"
+            else
+                printf 'E\t%s\n' "$rel"
+            fi
+        else
+            printf 'O\t%s\n' "$rel"
+        fi
+    done
+}
+
+fx_test_entries() {
+    find "$1" -mindepth 1 -maxdepth 1 -print0 | tr -cd '\0' | wc -c
+}
+
+fx_test_check_shots() {
+    local shots=$1/screenshots
+    local total=0 bad=0 uniq
+    local pngs
+    [ -d "$shots" ] || { fx_test_no "screenshots/ directory exists"; return 0; }
+    fx_test_ok
+    if [ "$MF_HAVE_FFMPEG" != 1 ] && [ "$MF_HAVE_CONVERT" != 1 ]; then
+        fx_skip "screenshot checks (no PNG tool)"
+        return 0
+    fi
+    total=$(fx_test_entries "$shots")
+    if [ "$total" -eq 155 ]; then
+        fx_test_ok
+    else
+        fx_test_no "screenshots count is 155 (got $total)"
+    fi
+    if [ "$MF_HAVE_FILE" = 1 ]; then
+        while IFS= read -r pngs; do
+            case $(file -- "$pngs") in
+                *"PNG image data, 1920 x 1080"*) ;;
+                *) bad=$((bad + 1)) ;;
+            esac
+        done < <(find "$shots" -maxdepth 1 -type f -name '*.png' -print)
+        if [ "$bad" -eq 0 ]; then
+            fx_test_ok
+        else
+            fx_test_no "all screenshots are PNG 1920x1080 ($bad bad)"
+        fi
+    else
+        fx_skip "screenshot format check (file not found)"
+    fi
+    uniq=$(md5sum -- "$shots"/*.png 2>/dev/null | cut -d' ' -f1 | sort -u | wc -l)
+    if [ "$uniq" -eq 155 ]; then
+        fx_test_ok
+    else
+        fx_test_no "screenshots are all different ($uniq unique hashes)"
+    fi
+}
+
+fx_test_check_many() {
+    local n
+    n=$(fx_test_entries "$1")
+    if [ "$n" -eq 3459 ]; then
+        fx_test_ok
+    else
+        fx_test_no "many-3459 has 3459 entries (got $n)"
+    fi
+}
+
+fx_test_check_samples() {
+    local dir=$1/samples
+    local ext pattern path formats=0
+    if [ "$MF_HAVE_FILE" = 1 ]; then
+        formats=1
+    else
+        fx_skip "sample format checks (file not found)"
+    fi
+    for ext in py json md lua rs sh; do
+        path=$dir/sample.$ext
+        if [ ! -f "$path" ]; then
+            fx_test_no "samples/sample.$ext exists"
+            continue
+        fi
+        fx_test_ok
+        if [ "$formats" = 1 ]; then
+            case $ext in
+                py) pattern='Python script|text' ;;
+                json) pattern='JSON|text' ;;
+                md) pattern='text|Markdown' ;;
+                lua) pattern='Lua|text' ;;
+                rs) pattern='text' ;;
+                sh) pattern='shell script|text' ;;
+            esac
+            if file -- "$path" | grep -Eq "$pattern"; then
+                fx_test_ok
+            else
+                fx_test_no "samples/sample.$ext is text ($(file -- "$path"))"
+            fi
+        fi
+    done
+}
+
+fx_test_check_photos() {
+    local dir=$1/photos
+    local i path total value formats=0
+    if [ "$MF_HAVE_PYTHON" != 1 ] \
+        || { [ "$MF_HAVE_FFMPEG" != 1 ] && [ "$MF_HAVE_CONVERT" != 1 ]; }; then
+        fx_skip "JPEG orientation checks (tool missing)"
+        return 0
+    fi
+    if [ "$MF_HAVE_FILE" = 1 ]; then
+        formats=1
+    else
+        fx_skip "JPEG format checks (file not found)"
+    fi
+    total=$(fx_test_entries "$dir")
+    if [ "$total" -eq 8 ]; then
+        fx_test_ok
+    else
+        fx_test_no "photos count is 8 (got $total)"
+    fi
+    for i in 1 2 3 4 5 6 7 8; do
+        path=$dir/orientation-$i.jpg
+        if [ ! -f "$path" ]; then
+            fx_test_no "photos/orientation-$i.jpg exists"
+            continue
+        fi
+        fx_test_ok
+        if [ "$formats" = 1 ]; then
+            if file -- "$path" | grep -q 'JPEG image data'; then
+                fx_test_ok
+            else
+                fx_test_no "photos/orientation-$i.jpg is JPEG"
+            fi
+        fi
+        if [ "$MF_HAVE_IDENTIFY" = 1 ]; then
+            value=$(identify -format '%[EXIF:Orientation]' "$path" 2>/dev/null || true)
+            if [ "$value" = "$i" ]; then
+                fx_test_ok
+            else
+                fx_test_no "photos/orientation-$i.jpg EXIF orientation is $i (got '$value')"
+            fi
+        fi
+    done
+}
+
+fx_test_check_video() {
+    local path=$1/video.mp4
+    local dur
+    if [ "$MF_HAVE_FFMPEG" != 1 ]; then
+        fx_skip "video checks (ffmpeg not found)"
+        return 0
+    fi
+    if [ -f "$path" ]; then
+        fx_test_ok
+    else
+        fx_test_no "video.mp4 exists"
+        return 0
+    fi
+    if [ "$MF_HAVE_FILE" = 1 ]; then
+        if file -- "$path" | grep -Eq 'ISO Media|MP4'; then
+            fx_test_ok
+        else
+            fx_test_no "video.mp4 is MP4"
+        fi
+    fi
+    if [ "$MF_HAVE_FFPROBE" = 1 ]; then
+        dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$path" 2>/dev/null || true)
+        if [ -n "$dur" ] && awk -v d="$dur" 'BEGIN { exit !(d >= 1.5 && d <= 2.5) }'; then
+            fx_test_ok
+        else
+            fx_test_no "video.mp4 is about 2 seconds (got '$dur')"
+        fi
+    fi
+}
+
+fx_test_check_pdf() {
+    local path=$1/document.pdf
+    local pages
+    if [ "$MF_HAVE_PYTHON" != 1 ]; then
+        fx_skip "PDF checks (python3 not found)"
+        return 0
+    fi
+    if [ -f "$path" ]; then
+        fx_test_ok
+    else
+        fx_test_no "document.pdf exists"
+        return 0
+    fi
+    if [ "$MF_HAVE_PDFINFO" = 1 ]; then
+        pages=$(pdfinfo "$path" 2>/dev/null | awk '/^Pages:/ { print $2 }')
+    elif [ "$MF_HAVE_FILE" = 1 ]; then
+        pages=$(file -- "$path" | sed -n 's/.*, \([0-9][0-9]*\) page(s).*/\1/p')
+    else
+        fx_skip "PDF page check (pdfinfo and file not found)"
+        return 0
+    fi
+    if [ "$pages" = 12 ]; then
+        fx_test_ok
+    else
+        fx_test_no "document.pdf has 12 pages (got '$pages')"
+    fi
+}
+
+fx_test_check_zip() {
+    local path=$1/archive.zip
+    local n
+    if [ "$MF_HAVE_ZIP" != 1 ] && [ "$MF_HAVE_BSDTAR" != 1 ]; then
+        fx_skip "zip checks (no zip tool)"
+        return 0
+    fi
+    if [ -f "$path" ]; then
+        fx_test_ok
+    else
+        fx_test_no "archive.zip exists"
+        return 0
+    fi
+    if [ "$MF_HAVE_FILE" = 1 ]; then
+        if file -- "$path" | grep -q 'Zip archive'; then
+            fx_test_ok
+        else
+            fx_test_no "archive.zip is a Zip archive"
+        fi
+    fi
+    if [ "$MF_HAVE_UNZIP" = 1 ]; then
+        n=$(unzip -l "$path" 2>/dev/null | awk 'END { print $2 }')
+    elif [ "$MF_HAVE_ZIPINFO" = 1 ]; then
+        n=$(zipinfo -1 "$path" 2>/dev/null | wc -l)
+    elif [ "$MF_HAVE_BSDTAR" = 1 ]; then
+        n=$(bsdtar -tf "$path" 2>/dev/null | wc -l)
+    else
+        fx_skip "zip listing check (no unzip, zipinfo or bsdtar)"
+        return 0
+    fi
+    if [ "${n:-0}" -ge 2 ]; then
+        fx_test_ok
+    else
+        fx_test_no "archive.zip lists its files (got '$n')"
+    fi
+}
+
+fx_test_check_hostile() {
+    local h=$1/hostile
+    local nl esc long name path
+    local -a names=(
+        'space name.txt'
+        "it's \"double quoted\".txt"
+        'semi;colon.txt'
+        '-leading-dash.txt'
+        'percent%s.txt'
+        'wide-日本語-ファイル.txt'
+    )
+    nl=$'line\nbreak.txt'
+    esc=$'esc\033[31mred\033[0m.txt'
+    long=$MF_NAME_255
+    names+=("$nl" "$esc" "$long")
+    for name in "${names[@]}"; do
+        path=$h/$name
+        if [ -f "$path" ]; then
+            fx_test_ok
+        else
+            fx_test_no "hostile name exists: $(printf '%q' "$name")"
+        fi
+    done
+    if [ "$(printf '%s' "$long" | wc -c)" -eq 255 ]; then
+        fx_test_ok
+    else
+        fx_test_no "hostile name is 255 bytes"
+    fi
+    if [ -L "$h/broken-link" ] && [ ! -e "$h/broken-link" ]; then
+        fx_test_ok
+    else
+        fx_test_no "hostile/broken-link is a broken symlink"
+    fi
+    if [ -L "$h/loop-a" ] && [ -L "$h/loop-b" ] \
+        && [ "$(readlink -- "$h/loop-a")" = 'loop-b' ] \
+        && [ "$(readlink -- "$h/loop-b")" = 'loop-a' ]; then
+        fx_test_ok
+    else
+        fx_test_no "hostile link loop points at itself"
+    fi
+    if [ "$MF_HAVE_MKFIFO" = 1 ]; then
+        if [ -p "$h/fifo-pipe" ]; then
+            fx_test_ok
+        else
+            fx_test_no "hostile/fifo-pipe is a FIFO"
+        fi
+    else
+        fx_skip "FIFO check (mkfifo not found)"
+    fi
+}
+
+fx_test_self_test() {
+    local tmp a b ne rc fails
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/make-fixtures.XXXXXX") \
+        || { printf 'make-fixtures: could not create temp dir\n' >&2; return 1; }
+    MF_TMP=$tmp
+    trap 'rm -rf -- "$MF_TMP"' EXIT
+    a=$tmp/a
+    b="$tmp/b with spaces and 'quotes' 100%"
+    ne=$tmp/nonempty
+
+    fx_probe_tools
+
+    # --help exits 0.
+    if "$MF_SELF" --help >/dev/null 2>&1; then
+        fx_test_ok
+    else
+        fx_test_no "--help exits 0"
+    fi
+
+    # A non-empty DIR is refused and left untouched.
+    mkdir -p -- "$ne"
+    : > "$ne/keep-me"
+    set +e
+    "$MF_SELF" "$ne" --small >/dev/null 2>&1
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        fx_test_ok
+    else
+        fx_test_no "non-empty DIR exits non-zero"
+    fi
+    if [ "$(fx_test_entries "$ne")" -eq 1 ]; then
+        fx_test_ok
+    else
+        fx_test_no "non-empty DIR is left untouched"
+    fi
+
+    # Small set into an absent dir, then again into a pre-created empty dir.
+    fx_generate "$a" small
+    mkdir -p -- "$b"
+    fx_generate "$b" small
+
+    fx_test_check_shots "$a"
+    fx_test_check_many "$a/many-3459"
+    fx_test_check_samples "$a"
+    fx_test_check_photos "$a"
+    fx_test_check_video "$a"
+    fx_test_check_pdf "$a"
+    fx_test_check_zip "$a"
+    fx_test_check_hostile "$a"
+
+    # Same input gives the same files: name, kind, target and content.
+    if [ "$(fx_test_manifest "$a")" = "$(fx_test_manifest "$b")" ]; then
+        fx_test_ok
+    else
+        fx_test_no "two runs produce the same files"
+    fi
+
+    if [ "$MF_FAILS" -ne 0 ]; then
+        fails=$MF_FAILS
+        printf 'FAIL make-fixtures: %d of %d checks failed\n' \
+            "$fails" "$MF_CHECKS" >&2
+        return 1
+    fi
+    printf 'PASS make-fixtures %d checks\n' "$MF_CHECKS"
+    return 0
+}
+
+main() {
+    local dir='' mode='small'
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --help|-h)
+                fx_usage
+                return 0
+                ;;
+            --self-test)
+                fx_test_self_test
+                return $?
+                ;;
+            --small)
+                mode='small'
+                ;;
+            --large)
+                mode='large'
+                ;;
+            --)
+                shift
+                if [ $# -gt 0 ]; then
+                    [ -z "$dir" ] || fx_die "too many arguments"
+                    dir=$1
+                    shift
+                fi
+                [ $# -eq 0 ] || fx_die "too many arguments"
+                break
+                ;;
+            -*)
+                fx_die "unknown option: $1 (try --help)"
+                ;;
+            *)
+                [ -z "$dir" ] || fx_die "too many arguments: $1"
+                dir=$1
+                ;;
+        esac
+        shift
+    done
+    [ -n "$dir" ] || fx_die "DIR is required (try --help)"
+    fx_probe_tools
+    fx_generate "$dir" "$mode"
+}
+
+main "$@"

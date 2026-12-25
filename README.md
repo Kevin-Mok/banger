@@ -15,11 +15,12 @@ command returns a list of effects instead of touching the disk, so the risky par
 manager (deleting, renaming, permissions, strange file names) are tested without risking a
 real file. The core and both interfaces have over 600 tests.
 
-> **Status: early.** The terminal program `banger` runs: moving, opening, copying, renaming,
-> deleting, tabs, marks, and code and image previews. Some commands still answer "not wired
-> yet", among them bookmarks, searching, tagging, bulk rename and the help pager. The window,
-> `banger-gui`, only prints a message for now. The rest of this page describes version 0.1.0
-> as planned.
+> **Status: early.** Both programs run: moving, opening, copying, renaming, deleting, tabs,
+> marks, and code and image previews. `banger-gui` adds the list and photo grid. Some commands
+> still answer "not wired yet", among them bookmarks, searching, tagging, bulk rename and the
+> help pager. The rest of this page describes version 0.1.0 as planned.
+
+![The banger window: a grid with file icons and a folder tile made of its own photos](assets/window-grid.png)
 
 The name is **ranger** with its first letter swapped for the **b** of Blood: `[b]anger`. The
 command is `banger`. This is a separate project, not made or endorsed by the ranger team. It
@@ -153,6 +154,8 @@ Without a tool, banger shows plain text or a short message instead.
 ## Known limits
 
 - Images need kitty, and do not work inside tmux.
+- File icons need the font Hack Nerd Font Mono.
+- In the window, the grid does not turn sideways phone photos upright yet.
 - No right-click menus in this version.
 - The window is tested on X11.
 - Trash on another drive stays on that drive until that Trash is emptied.

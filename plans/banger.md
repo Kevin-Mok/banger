@@ -436,8 +436,8 @@ Adopt **latency budget** first: it turns "nice and fast" into something the swar
 - [x] Wave 2: `places`, `console-line`, `kitty-images`, `tui-view`, `gui-images`, `gui-sidebar`, `gui-columns`, `gui-grid`, `gui-inspector`
 - [x] Wave 3: `command-dispatch`, `preview-loader`, `cli-args`
 - [x] Wave 3a: `search-rules`, `launch-plan`, `user-data`, `bulk-rename`, `gui-chrome`, `tui-overlays`, `make-fixtures`
-- [x] `tui-app`
-- [ ] Apps: `gui-app`, `tui-wire`
+- [x] `tui-app`, `gui-app`
+- [ ] Apps: `tui-wire`
 - [x] Wave 4, first part: `install-docs`
 - [ ] Wave 4: `bench`, `key-parity`, `blood-tui` tested and admitted
 

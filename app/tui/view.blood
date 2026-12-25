@@ -73,34 +73,9 @@ priv fn view_columns(cols: u16) -> (u16, u16, u16) {
     }
 }
 
-/// The first row a column shows: the browser's `top`, plus ranger's 8-row scroll margin,
-/// clamped to the list so the cursor stays on screen and the last page stays full.
-priv fn view_first_visible(col: rbcore.Column, height: u16) -> u64 {
-    let len = col.entries.len()
-    let h = height.to_u64()
-    if len == 0u64 || h == 0u64 { return 0u64 }
-    let cursor = if col.cursor >= len { len - 1u64 } else { col.cursor }
-    let margin = 8u64
-    let first = col.top
-    if first >= len { first = len - 1u64 }
-    if first > cursor { first = cursor }
-    if cursor >= margin && first > cursor - margin { first = cursor - margin }
-    if cursor + margin + 1u64 > h {
-        let lowest = cursor + margin + 1u64 - h
-        if first < lowest { first = lowest }
-    }
-    if len > h {
-        if first > len - h { first = len - h }
-    } else {
-        first = 0u64
-    }
-    if first > cursor { first = cursor }
-    first
-}
-
 /// Draws one column: its error, its empty or loading notice, or the rows the screen holds.
 priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: u16, current: bool, bar: bool) {
-    match b.columns.get_cloned_str(path) {
+    match b.columns.get_view(path) {
         .None => ()
         .Some(col) => {
             if col.error.len() > 0u64 {
@@ -116,7 +91,7 @@ priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: 
                 }
                 return
             }
-            let first = view_first_visible(col, height)
+            let first = rbcore.scroll_top(col.cursor, col.top, len, height.to_u64())
             let end = if first + height.to_u64() > len { len } else { first + height.to_u64() }
             for idx in first..end {
                 view_row(mut v, b, col, idx, current, bar)
@@ -163,7 +138,7 @@ priv fn view_preview(mut v: tui.View<Msg>, p: rbcore.Preview, height: u16) {
                 if view_line_clean(lines[i]) {
                     v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
                         for j in 0..lines[i].len() {
-                            v.span(lines[i][j].text, foreground: view_span_color(lines[i][j]))
+                            v.span(lines[i][j].text, foreground: view_span_color(lines[i][j]), bold: lines[i][j].bold, italic: lines[i][j].italic)
                         }
                     }
                 } else {
@@ -260,7 +235,7 @@ priv fn view_status_color(c: Chrome) -> tui.Color {
 
 /// The row count of the current folder, for the status line.
 priv fn view_count(b: rbcore.Browser) -> str {
-    match b.columns.get_cloned_str(view_here(b)) {
+    match b.columns.get_view(view_here(b)) {
         .Some(col) => "${col.entries.len()} items",
         .None => ""
     }

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# Installs banger and banger-gui for one user: two binaries in PREFIX/bin and a desktop file.
+# --uninstall removes only the files this script put there. It never uses sudo.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: scripts/install [--prefix DIR] [--uninstall] [--dry-run] [--help]
+
+  --prefix DIR   install root (default: ~/.local)
+                 binaries go in DIR/bin, the desktop file in DIR/share/applications
+  --uninstall    remove the files this script installed in that prefix
+  --dry-run      print what would happen, build nothing, change nothing
+  --help         show this help and stop
+EOF
+}
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+
+prefix=$HOME/.local
+uninstall=0
+dry=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h|--help) usage; exit 0 ;;
+    --prefix) [ $# -ge 2 ] || die "--prefix needs a directory"; prefix=$2; shift ;;
+    --prefix=*) prefix=${1#*=} ;;
+    --uninstall) uninstall=1 ;;
+    --dry-run) dry=1 ;;
+    -*) die "unknown option '$1'; run scripts/install --help" ;;
+    *) die "unexpected word '$1'; run scripts/install --help" ;;
+  esac
+  shift
+done
+
+[ -n "$prefix" ] || die "--prefix needs a directory, not an empty word"
+home_mark='~'
+case $prefix in
+  "$home_mark") prefix=$HOME ;;
+  "$home_mark/"*) prefix=$HOME/${prefix#"$home_mark/"} ;;
+esac
+case $prefix in
+  /*) ;;
+  *) prefix=$PWD/$prefix ;;
+esac
+[ "$prefix" = "/" ] || prefix=${prefix%/}
+[ -n "$prefix" ] || die "prefix '$prefix' is not usable"
+
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+bin=$prefix/bin
+apps=$prefix/share/applications
+state=$prefix/share/banger
+manifest=$state/installed.tsv
+ip_tmp=""
+ip_keep=0
+targets=("$bin/banger" "$bin/banger-gui" "$apps/banger.desktop")
+
+# Prints the three installed paths and whether each is there now.
+show_files() {
+  local f
+  for f in "${targets[@]}"; do
+    if [ -e "$f" ]; then
+      printf '  %s\n' "$f"
+    else
+      printf '  %s (missing)\n' "$f"
+    fi
+  done
+}
+
+# Reads the manifest into `owned`, a path -> sha256 map. No manifest means nothing is owned.
+declare -A owned=()
+read_manifest() {
+  local path hash
+  [ -f "$manifest" ] || return 0
+  while IFS=$'\t' read -r path hash || [ -n "$path" ]; do
+    case $path in
+      ""|"#"*) continue ;;
+    esac
+    owned[$path]=${hash:-}
+  done <"$manifest"
+}
+
+# Copies SRC to DEST through a hidden temporary file in DEST's own directory, then renames it.
+install_file() {
+  local src=$1 dest=$2 mode=$3 dir tmp
+  dir=$(dirname -- "$dest")
+  mkdir -p -- "$dir"
+  tmp="$dir/.${dest##*/}.new.$$"
+  cp -- "$src" "$tmp"
+  chmod -- "$mode" "$tmp"
+  mv -f -- "$tmp" "$dest"
+}
+
+# One clear line when a build tool is missing.
+require_tools() {
+  command -v blood >/dev/null 2>&1 \
+    || die "'blood' is not on PATH; install Blood 0.0.22 first (see README.md)"
+  "$root/scripts/cc" --version >/dev/null 2>&1 \
+    || die "no Clang 19 or later found; run: sudo apt install clang-19 lld-19"
+}
+
+do_install() {
+  local t pair entry out log
+
+  require_tools
+
+  if [ "$dry" = 1 ]; then
+    say "would build banger and banger-gui (release) with scripts/cc"
+    say "would install:"
+    for t in "${targets[@]}"; do
+      printf '  %s\n' "$t"
+    done
+    say "would record them in $manifest"
+    return 0
+  fi
+
+  read_manifest
+  for t in "${targets[@]}"; do
+    if [ -e "$t" ] || [ -L "$t" ]; then
+      [ -n "${owned[$t]:-}" ] \
+        || die "$t exists and this script did not install it; move it aside, then run this again"
+    fi
+  done
+
+  ip_tmp=$(mktemp -d "${TMPDIR:-/tmp}/banger-install.XXXXXX")
+  # ip_tmp and ip_keep are read when the trap runs, after this function returns.
+  # shellcheck disable=SC2064
+  trap 'if [ "${ip_keep:-0}" = 0 ] && [ -n "${ip_tmp:-}" ]; then rm -rf -- "$ip_tmp"; fi' EXIT
+  log=$ip_tmp/build.log
+
+  say "building banger and banger-gui (release)"
+  "$root/scripts/vendor" \
+    || die "scripts/vendor failed; it needs .ref/blood at v0.0.22 (see README.md)"
+  for pair in "banger.main:$ip_tmp/banger" "bangergui.main:$ip_tmp/banger-gui"; do
+    entry=${pair%%:*}
+    out=${pair#*:}
+    if ! BLOOD_CC="$root/scripts/cc" blood build "$entry" -o "$out" --release >>"$log" 2>&1; then
+      ip_keep=1
+      printf 'error: could not build %s; log: %s\n' "$entry" "$log" >&2
+      tail -n 5 -- "$log" >&2
+      exit 1
+    fi
+  done
+
+  [ -f "$root/packaging/banger.desktop" ] || die "packaging/banger.desktop is missing"
+  install_file "$ip_tmp/banger" "$bin/banger" 0755
+  install_file "$ip_tmp/banger-gui" "$bin/banger-gui" 0755
+  install_file "$root/packaging/banger.desktop" "$apps/banger.desktop" 0644
+
+  mkdir -p -- "$state"
+  {
+    printf '# banger: paths this script installed, then the sha256 of each\n'
+    for t in "${targets[@]}"; do
+      printf '%s\t%s\n' "$t" "$(sha256sum -- "$t" | cut -d' ' -f1)"
+    done
+  } >"$state/.installed.tsv.new.$$"
+  mv -f -- "$state/.installed.tsv.new.$$" "$manifest"
+
+  say "installed:"
+  show_files
+  say "start with: banger    (window: banger-gui)"
+  say "undo with: $0 --prefix $prefix --uninstall"
+}
+
+do_uninstall() {
+  local path want removed=0 kept=0
+
+  if [ ! -f "$manifest" ]; then
+    say "nothing installed by this script in $prefix"
+    return 0
+  fi
+
+  while IFS=$'\t' read -r path want || [ -n "$path" ]; do
+    case $path in
+      ""|"#"*) continue ;;
+    esac
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+      say "already gone: $path"
+      continue
+    fi
+    if [ -n "$want" ] && [ "$(sha256sum -- "$path" 2>/dev/null | cut -d' ' -f1)" != "$want" ]; then
+      say "kept $path: it changed since it was installed"
+      kept=$((kept + 1))
+      continue
+    fi
+    if [ "$dry" = 1 ]; then
+      say "would remove $path"
+    else
+      rm -f -- "$path"
+      say "removed $path"
+    fi
+    removed=$((removed + 1))
+  done <"$manifest"
+
+  if [ "$dry" = 1 ]; then
+    say "would remove $manifest"
+    return 0
+  fi
+  rm -f -- "$manifest"
+  rmdir --ignore-fail-on-non-empty -- "$state" "$apps" "$prefix/share" "$bin" 2>/dev/null || true
+  if [ "$kept" -gt 0 ]; then
+    say "uninstalled $removed file(s) from $prefix; kept $kept changed file(s)"
+  else
+    say "uninstalled $removed file(s) from $prefix"
+  fi
+}
+
+if [ "$uninstall" = 1 ]; then
+  do_uninstall
+else
+  do_install
+fi

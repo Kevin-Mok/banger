@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=banger
+GenericName=File Manager
+Comment=File manager with ranger keys and a folder window
+Exec=banger-gui %f
+TryExec=banger-gui
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=file manager;files;folders;ranger;
+MimeType=inode/directory;
+StartupNotify=true

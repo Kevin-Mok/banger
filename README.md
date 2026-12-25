@@ -1,9 +1,18 @@
-# banger
+# [b]anger
 
-A file manager for the terminal, with ranger's three columns and your ranger
-keys. `banger-gui` shows the same folders in a window.
+**A file manager inspired by [ranger](https://github.com/ranger/ranger), written in
+[Blood](https://github.com/anomalyco/blood).** Ranger's three columns and your own ranger
+keys in the terminal, plus the same folders in a window.
 
-This is version 0.1.0, early in the project; both apps are still being finished.
+The name is **ranger** with its first letter swapped for the **b** of Blood: `[b]anger`. The
+command is `banger`.
+
+> **Status: in progress, not usable yet.** The shared parts are built and tested. The two
+> programs, `banger` and `banger-gui`, are still being put together, so for now they only
+> print a message and stop. Everything below describes version 0.1.0 as planned.
+
+banger is a separate project, not made or endorsed by the ranger team. It shares no code
+with ranger: its behavior was taken from the manual and from watching ranger run.
 
 ## What it is
 

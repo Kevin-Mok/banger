@@ -304,6 +304,19 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
             },
             .None => {},
         }
+        match app_clipboard_take(mut a) {
+            .Some(text) => {
+                let copied = try { bangercore.copy_text(text)?; true } catch {
+                    std.sys.IoError { kind, path } => {
+                        a.message = "Clipboard: ${std.sys.IoKind.message(kind)}: ${path}"
+                        a.bad = true
+                        false
+                    }
+                }
+                let _ = copied
+            },
+            .None => {},
+        }
         if a.quit { break }
     }
     child
@@ -323,7 +336,7 @@ fn app_chrome(a: App) -> Chrome needs { std.sys.Clock } {
         .Some(c) => .Some(c.clone()),
         .None => .None,
     }
-    let hints = bangercore.KeyMap.hints(a.keys, a.buf)
+    let hints = app_hints(a)
     Chrome {
         user: a.user.clone()
         host: a.host.clone()
@@ -587,9 +600,11 @@ fn app_run_gui(args: Args) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.S
     1u8
 }
 
-fn app_list(args: Args, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+fn app_list(args: Args, home: str, rc: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let path = app_resolve(args.path)
-    let es = try { Option.Some<Vec<bangercore.Entry>>(bangercore.list_dir(path.clone(), bangercore.ListOptions {})?) } catch { std.sys.IoError { .. } => Option<Vec<bangercore.Entry>>.None }
+    let cfg = app_load_config(rc, home)
+    let opts = app_list_options(move cfg)
+    let es = try { Option.Some<Vec<bangercore.Entry>>(bangercore.list_dir(path.clone(), opts)?) } catch { std.sys.IoError { .. } => Option<Vec<bangercore.Entry>>.None }
     match es {
         .Some(entries) => {
             let text = if args.json { list_json(entries) } else { list_text(entries) }
@@ -619,7 +634,7 @@ fn app_run(move args: Args) -> u8 needs {
     let confdir = std.path.join(home.clone(), ".config/ranger")
     let rc = std.path.join(confdir.clone(), "rc.conf")
     if args.gui { return app_run_gui(args) }
-    if args.list { return app_list(args, home) }
+    if args.list { return app_list(args, home, rc) }
     if args.check_config { return app_check_config(args, rc, home) }
     let cfg = app_load_config(rc, home)
     let given = if args.selectfile.is_empty() { args.path.clone() } else { args.selectfile.clone() }

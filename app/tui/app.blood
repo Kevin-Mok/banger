@@ -61,6 +61,10 @@ pub struct App {
     pub task_cursor: u64 = 0u64
     pub pending_quit: bool = false
     pub cancel_job: bool = false
+    /// Text for `main` to put on the clipboard, once.
+    pub clipboard: Option<str> = .None
+    /// Messages the log pager shows.
+    pub log: Vec<str> = []
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -212,6 +216,8 @@ pub fn app_pager(a: App) -> Option<Pager> {
 
 /// The body the app draws: one overlay at a time, otherwise the browser.
 pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
+    let cols = v.width().to_u64()
+    let rows = v.height().to_u64()
     match a.pager {
         .Some(p) => draw_pager(p, mut v),
         .None => {
@@ -221,6 +227,16 @@ pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
                 draw_tasks(app_task_rows(a), a.task_cursor, mut v)
             } else {
                 draw(a.browser, a.preview, c, mut v)
+                if !c.hints.is_empty() {
+                    let hint_h = hint_rows(c.hints.clone(), cols, rows)
+                    if hint_h > 0u64 {
+                        v.col(width: .Fill, height: .Fill, justify: .End) { v =>
+                            v.col(width: .Fill, height: .fixed(hint_h.to_u16())) { v =>
+                                draw_hints(c.hints.clone(), mut v)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -701,6 +717,8 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
                 keep = false
             } else if plain.code == terminal.KEY_BACKSPACE || plain.code == terminal.KEY_DELETE {
                 let _ = bangercore.Console.apply(mut con, "delete")
+            } else if plain.code == terminal.KEY_TAB {
+                app_complete(mut a, mut con)
             } else if app_printable(plain) {
                 bangercore.Console.insert(mut con, app_key_text(plain))
             }
@@ -770,6 +788,45 @@ fn app_miss(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
         return [bangercore.Effect.Quit { all: false }]
     }
     [bangercore.Effect.Redraw]
+}
+
+/// Tab completes the console's argument from the open folder and the setting names.
+fn app_complete(mut a: App, mut con: bangercore.Console) {
+    let entries: Vec<bangercore.Entry> = match a.browser.columns.get_view(a.browser.here()) {
+        .Some(col) => col.entries.clone(),
+        .None => Vec.new(),
+    }
+    let settings: Vec<str> = Vec.new()
+    for pair in a.config.settings.entries() { settings.push(pair.0.clone()) }
+    let matches = bangercore.complete(con.text.clone(), entries, settings)
+    if matches.is_empty() { return }
+    let parts = con.text.split(" ")
+    let name = parts[0].clone()
+    let arg = std.text.join(parts.slice(1u64, parts.len()), " ")
+    let dir = match try { Option.Some<u64>(std.text.rfind(arg.clone(), "/")?) } catch { std.NotFound { .. } => Option<u64>.None } {
+        .Some(at) => arg[0u64..at + 1u64].clone(),
+        .None => "",
+    }
+    let mut_prefix = matches[0u64].clone()
+    if matches.len() > 1u64 {
+        let common = matches[0u64].clone()
+        for i in 1u64..matches.len() {
+            common = app_common_prefix(common, matches[i].clone())
+        }
+        mut_prefix = common
+    }
+    let base = "${name} ${dir}${mut_prefix}"
+    con.text = base
+    con.cursor = con.text.len()
+    con.at = .None
+}
+
+/// The longest start two strings share.
+fn app_common_prefix(a: str, b: str) -> str {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i = 0u64
+    while i < n && a.byte(i) == b.byte(i) { i += 1u64 }
+    a[0..i].clone()
 }
 
 /// The y/N answer to a quit that waits on a running job. Yes cancels the job and leaves.
@@ -921,6 +978,7 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
         bangercore.Effect.Notify { text, bad } => {
             a.message = text.clone()
             a.bad = bad
+            if !text.is_empty() { a.log.push(text.clone()) }
             a.dirty = true
             .None
         },
@@ -1030,9 +1088,118 @@ pub fn app_bulk_plan(mut a: App, paths: Vec<str>, edited: str) {
     a.bulk_ops = plan.ops
 }
 
+/// Opens the pager with a title and plain text.
+fn app_open_pager(mut a: App, title: str, text: str) {
+    a.pager = .Some(Pager { title: title.clone(), lines: app_pager_lines(text), top: 0u64, left: 0u64 })
+    a.pager_buf = bangercore.KeyBuffer {}
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+}
+
+fn app_context_name(c: bangercore.Context) -> str {
+    match c {
+        bangercore.Context.Browser => "map",
+        bangercore.Context.Console => "cmap",
+        bangercore.Context.Pager => "pmap",
+        bangercore.Context.Taskview => "tmap",
+    }
+}
+
+/// Every live bind and setting, as the help and dump pagers show them.
+fn app_help_text(a: App) -> str {
+    let out = std.text.with_capacity(4096u64)
+    for i in 0..a.config.binds.len() {
+        let b = a.config.binds[i]
+        out.push(app_context_name(b.context))
+        out.push(" ")
+        out.push(b.chord.clone())
+        out.push(" = ")
+        out.push(b.command.clone())
+        out.push("\n")
+    }
+    for pair in a.config.settings.entries() {
+        out.push("set ${pair.0} ${pair.1}\n")
+    }
+    out
+}
+
+/// A cumulative size for the marked files, or the cursor's file.
+fn app_cumulative_size(a: App) -> str {
+    let marked = a.browser.selection()
+    if marked.is_empty() { return "0 B" }
+    let here = a.browser.here()
+    let total: u64 = 0u64
+    match a.browser.columns.get_view(here.clone()) {
+        .Some(col) => {
+            for i in 0..col.entries.len() {
+                let path = app_path(here, col.entries[i].name)
+                if marked.contains(path) && !col.entries[i].is_dir() { total += col.entries[i].size }
+            }
+        }
+        .None => {}
+    }
+    bangercore.human_size(total)
+}
+
+/// Rebuilds the keys and options from the config, discarding changes made this session.
+fn app_reset(mut a: App) {
+    a.keys = app_keys_from(a.config.binds.view_of(), .Browser)
+    a.console_keys = app_keys_from(a.config.binds.view_of(), .Console)
+    a.pager_keys = app_keys_from(a.config.binds.view_of(), .Pager)
+    a.browser.options = bangercore.ListOptions {}
+    app_apply_settings(mut a)
+    a.message = "Settings reset"
+    a.bad = false
+    a.dirty = true
+}
+
 /// A command only the app can run. The rest are added card by card.
 fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effect> {
     let name = c.name.clone()
+    if name == "help" {
+        app_open_pager(mut a, "help", app_help_text(a))
+        return .None
+    }
+    if name == "display_log" {
+        let text = if a.log.is_empty() { "no messages\n" } else { std.text.join(a.log.clone(), "\n") }
+        app_open_pager(mut a, "log", text)
+        return .None
+    }
+    if name == "dump_keybindings" || name == "dump_commands" {
+        app_open_pager(mut a, name.clone(), app_help_text(a))
+        return .None
+    }
+    if name == "dump_settings" {
+        let out = std.text.with_capacity(512u64)
+        for pair in a.config.settings.entries() { out.push("set ${pair.0} ${pair.1}\n") }
+        app_open_pager(mut a, name.clone(), out)
+        return .None
+    }
+    if name == "dump_tasks" {
+        let out = std.text.with_capacity(256u64)
+        for row in app_task_rows(a) {
+            out.push("${row.title} ${row.progress.done}/${row.progress.total}\n")
+        }
+        app_open_pager(mut a, name.clone(), out)
+        return .None
+    }
+    if name == "get_cumulative_size" {
+        a.message = app_cumulative_size(a)
+        a.bad = false
+        a.dirty = true
+        return .None
+    }
+    if name == "reset" {
+        app_reset(mut a)
+        return .None
+    }
+    if name == "pager_close" {
+        a.pager = .None
+        a.dirty = true
+        return .None
+    }
+    if name.starts_with("pager_") { return .None }
     if name == "draw_possible_programs" {
         app_possible_programs(mut a)
         return .None
@@ -1055,6 +1222,10 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
             a.task_cursor -= 1u64
         }
         a.dirty = true
+        return .None
+    }
+    if name == "yank" {
+        app_yank(mut a, c.rest.clone())
         return .None
     }
     if name == "tag_toggle" || name == "tag_remove" {
@@ -1252,6 +1423,37 @@ pub fn app_marks_from(text: str) -> Map<str, str> {
         if !key.is_empty() && !path.is_empty() { m.insert(key, path) }
     }
     m
+}
+
+/// Hints for a pending key prefix, empty when nothing is pending.
+pub fn app_hints(a: App) -> Vec<(str, str)> {
+    bangercore.KeyMap.hints(a.keys, a.buf)
+}
+
+/// The text `main` must copy to the clipboard, once.
+pub fn app_clipboard_take(mut a: App) -> Option<str> {
+    std.mem.take(mut a.clipboard)
+}
+
+/// `--list` uses the same sort, reverse, hidden and ignore-case settings the app does.
+pub fn app_list_options(move cfg: bangercore.Config) -> bangercore.ListOptions {
+    let a = App.new("/", bangercore.ListOptions {}, move cfg, "", "", "")
+    a.browser.options
+}
+
+fn app_yank(mut a: App, rest: str) {
+    let what = rest.trim()
+    let kind = if what.is_empty() { "path" } else { what.clone() }
+    let text = bangercore.yank_text(kind.clone(), a.browser.selection())
+    if text.is_empty() {
+        a.message = "Nothing to yank"
+        a.bad = true
+    } else {
+        a.clipboard = .Some(text)
+        a.message = "Yanked ${kind}"
+        a.bad = false
+    }
+    a.dirty = true
 }
 
 /// A program to start in the open folder. `alone` ones never use this terminal, so the screen stays.

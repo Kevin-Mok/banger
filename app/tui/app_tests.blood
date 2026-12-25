@@ -190,8 +190,8 @@ test "a plain setting stores its value" {
 
 test "a command only the app can run says it is not wired" {
     let a = app_test_new([])
-    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "help" } })
-    assert a.message == "not wired yet: help"
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "fzf_select" } })
+    assert a.message == "not wired yet: fzf_select"
 }
 
 test "notify sets the message and abort clears it" {
@@ -671,4 +671,110 @@ test "the task view shows the running job and closes" {
     assert app.contains("1/3")
     let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "taskview_close" } })
     assert !a.tasks
+}
+
+test "yank copies the selection text for the clipboard" {
+    let a = app_test_loaded([app_test_file("a.txt"), app_test_file("b.txt")], 0u64)
+    a.browser.marked.insert("/home/u/p/a.txt")
+    a.browser.marked.insert("/home/u/p/b.txt")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "yank", rest: "".clone() } })
+    match app_clipboard_take(mut a) {
+        .Some(text) => assert text == "/home/u/p/a.txt\n/home/u/p/b.txt",
+        .None => assert false,
+    }
+    assert a.message == "Yanked path"
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "yank", rest: "name".clone() } })
+    match app_clipboard_take(mut a) {
+        .Some(text) => assert text == "a.txt\nb.txt",
+        .None => assert false,
+    }
+}
+
+test "hints appear only while a key prefix is pending" {
+    let a = app_test_loaded_cfg([app_test_bind(.Browser, "gg", "move to=0")], [app_test_file("a"), app_test_file("b")], 0u64)
+    assert app_hints(a).is_empty()
+    let _ = app_key(mut a, app_test_key(103u32, 0u8))
+    let hints = app_hints(a)
+    assert hints.len() == 1u64
+    assert hints[0u64].0 == "g" && hints[0u64].1 == "move to=0"
+}
+
+test "pending hints are drawn over the browser" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    let chrome = Chrome { hints: [("g".clone(), "move to=0".clone())], console: Option.None, progress: Option.None }
+    let app = tui.TestApp.new<Msg>(60u16, 10u16)
+    app.draw { mut v => app_draw(a, chrome, mut v) }
+    assert app.contains("g:move to=0")
+}
+
+test "Tab completes a file name and a setting name" {
+    let a = app_test_loaded([app_test_file("a.txt")], 0u64)
+    a.config.settings.insert("show_hidden", "false")
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "rename a".clone(), cursor: .None })
+    let _ = app_key(mut a, app_test_key(terminal.KEY_TAB, 0u8))
+    match a.console {
+        .Some(c) => assert c.text == "rename a.txt" && c.cursor == 12u64,
+        .None => assert false,
+    }
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "set show_h".clone(), cursor: .None })
+    let _ = app_key(mut a, app_test_key(terminal.KEY_TAB, 0u8))
+    match a.console {
+        .Some(c) => assert c.text == "set show_hidden",
+        .None => assert false,
+    }
+}
+
+test "the list options come from the users settings" {
+    let cfg = app_test_cfg([])
+    cfg.settings.insert("sort", "size")
+    cfg.settings.insert("show_hidden", "true")
+    cfg.settings.insert("reverse", "true")
+    let opts = app_list_options(move cfg)
+    assert opts.sort == .Size && opts.show_hidden && opts.reverse
+}
+
+test "help opens a pager with every live bind" {
+    let a = app_test_loaded_cfg([app_test_bind(.Browser, "j", "move down=1"), app_test_bind(.Console, "<C-c>", "console_close")], [app_test_file("a")], 0u64)
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "help" } })
+    assert a.pager is .Some(_)
+    match a.pager {
+        .Some(p) => {
+            assert p.title == "help"
+            assert p.lines.len() >= 2u64
+        },
+        .None => assert false,
+    }
+    let app = tui.TestApp.new<Msg>(60u16, 6u16)
+    app.draw { mut v => app_draw(a, app_test_chrome(), mut v) }
+    assert app.contains("map j = move down=1")
+    assert app.contains("cmap <C-c> = console_close")
+}
+
+test "the log pager shows messages" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Notify { text: "Command not found".clone(), bad: true })
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "display_log" } })
+    let app = tui.TestApp.new<Msg>(60u16, 4u16)
+    app.draw { mut v => app_draw(a, app_test_chrome(), mut v) }
+    assert app.contains("Command not found")
+}
+
+test "get_cumulative_size adds the marked files" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b"), app_test_file("c")], 0u64)
+    a.browser.marked.insert("/home/u/p/a")
+    a.browser.marked.insert("/home/u/p/b")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "get_cumulative_size" } })
+    assert a.message == "4 B"
+}
+
+test "reset rebuilds the keys and settings from the config" {
+    let cfg = app_test_cfg([app_test_bind(.Browser, "x", "quit")])
+    cfg.settings.insert("show_hidden", "true")
+    let a = App.new("/home/u/p", bangercore.ListOptions {}, move cfg, "/home/u", "/c", "ed")
+    a.settings.insert("show_hidden", "false")
+    a.browser.options.show_hidden = false
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "reset" } })
+    assert a.browser.options.show_hidden
+    assert a.message == "Settings reset"
+    assert app_hints(a).is_empty()
 }

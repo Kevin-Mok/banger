@@ -49,6 +49,18 @@ pub struct App {
     pub bulk_paths: Vec<str> = []
     pub bulk_go: bool = false
     pub bulk_ops: Vec<bangercore.Op> = []
+    /// One background file operation at a time; more queue behind it.
+    pub job_running: bool = false
+    pub job_title: str = ""
+    pub job_queue: Vec<bangercore.Op> = []
+    pub job_op: Option<bangercore.Op> = .None
+    pub progress: Option<bangercore.Progress> = .None
+    pub job_failed: str = ""
+    /// The task view, its cursor, and a quit that waits on the running job.
+    pub tasks: bool = false
+    pub task_cursor: u64 = 0u64
+    pub pending_quit: bool = false
+    pub cancel_job: bool = false
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -205,11 +217,106 @@ pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
         .None => {
             if a.choices_open {
                 draw_choices(a.choices.clone(), mut v)
+            } else if a.tasks {
+                draw_tasks(app_task_rows(a), a.task_cursor, mut v)
             } else {
                 draw(a.browser, a.preview, c, mut v)
             }
         }
     }
+}
+
+/// The task view's rows: the running job, and the failure of the last one.
+pub fn app_task_rows(a: App) -> Vec<TaskRow> {
+    let rows: Vec<TaskRow> = Vec.new()
+    if a.job_running {
+        let progress = match a.progress {
+            .Some(p) => p.clone(),
+            .None => bangercore.Progress { done: 0u64, total: 0u64, path: a.job_title.clone() },
+        }
+        rows.push(TaskRow { title: a.job_title.clone(), progress: progress, failed: a.job_failed.clone() })
+    }
+    rows
+}
+
+/// The short title one operation shows in `Chrome.progress` and the task view.
+fn app_op_title(op: bangercore.Op) -> str {
+    match op {
+        bangercore.Op.Paste { sources, cut, .. } => if cut { "move ${sources.len()} items" } else { "copy ${sources.len()} items" },
+        bangercore.Op.Link { sources, .. } => "link ${sources.len()} items",
+        bangercore.Op.Rename { .. } => "rename",
+        bangercore.Op.Trash { paths } => "trash ${paths.len()} items",
+        bangercore.Op.DeleteForever { paths } => "delete ${paths.len()} items",
+        bangercore.Op.MakeDir { .. } => "mkdir",
+        bangercore.Op.Touch { .. } => "touch",
+        bangercore.Op.Chmod { paths, .. } => "chmod ${paths.len()} items",
+    }
+}
+
+/// Queues one file operation; the next one starts when the running job ends.
+pub fn app_job_start(mut a: App, move op: bangercore.Op) {
+    if a.job_running {
+        a.job_queue.push(op)
+        return
+    }
+    a.job_running = true
+    a.job_title = app_op_title(op.clone())
+    a.job_op = .Some(op)
+    a.progress = .Some(bangercore.Progress { done: 0u64, total: 0u64, path: a.job_title.clone() })
+    a.job_failed = ""
+    a.dirty = true
+}
+
+/// The operation `main` must start, once.
+pub fn app_job_take(mut a: App) -> Option<bangercore.Op> {
+    match std.mem.take(mut a.job_op) {
+        .Some(op) => .Some(op),
+        .None => .None,
+    }
+}
+
+/// Whether an operation waits to be handed to the worker.
+pub fn app_job_wants(a: App) -> bool {
+    a.job_op is .Some(_)
+}
+
+/// Progress from the worker, for the status line and task view.
+pub fn app_job_progress(mut a: App, move p: bangercore.Progress) {
+    a.progress = .Some(p)
+    a.dirty = true
+}
+
+/// A finished job: reload the folder and focus what it created, or show why it failed,
+/// then start the next queued operation.
+pub fn app_job_finished(mut a: App, created: Vec<str>, failed: str) -> Option<bangercore.Op> {
+    a.progress = .None
+    a.job_running = false
+    a.job_title = ""
+    a.job_failed = failed.clone()
+    a.message = failed.clone()
+    a.bad = !failed.is_empty()
+    a.dirty = true
+    if failed.is_empty() {
+        app_after_op(mut a, created)
+    } else {
+        a.reload = .Some(a.browser.here())
+    }
+    match a.job_queue.try_remove(0u64) {
+        .Some(next) => {
+            a.job_running = true
+            a.job_title = app_op_title(next.clone())
+            a.job_op = .Some(next.clone())
+            a.progress = .Some(bangercore.Progress { done: 0u64, total: 0u64, path: a.job_title.clone() })
+            a.job_failed = ""
+            .Some(next)
+        }
+        .None => .None,
+    }
+}
+
+/// Progress for `Chrome.progress`; None when no job runs.
+pub fn app_progress(a: App) -> Option<bangercore.Progress> {
+    a.progress.clone()
 }
 
 /// One plain line per line of pager text. A tool's output is data, so it reaches the screen
@@ -618,6 +725,9 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
 
 /// One key press. A pending confirm takes any key as y/N; the console takes typing; else the binds.
 pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    if a.pending_quit {
+        return app_quit_answer(mut a, k.code == 121u32 || k.code == 89u32)
+    }
     if a.pending is .Some(_) {
         return app_confirmed(mut a, k.code == 121u32 || k.code == 89u32)
     }
@@ -658,6 +768,20 @@ fn app_miss(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     // Only without any binds is there no other way out.
     if a.config.binds.is_empty() && k.code == 113u32 && (k.mods & 6u8) == 0u8 {
         return [bangercore.Effect.Quit { all: false }]
+    }
+    [bangercore.Effect.Redraw]
+}
+
+/// The y/N answer to a quit that waits on a running job. Yes cancels the job and leaves.
+fn app_quit_answer(mut a: App, yes: bool) -> Vec<bangercore.Effect> {
+    a.pending_quit = false
+    a.question = ""
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+    if yes {
+        a.quit = true
+        a.cancel_job = true
     }
     [bangercore.Effect.Redraw]
 }
@@ -769,7 +893,13 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             .None
         },
         bangercore.Effect.Quit { all } => {
-            if !all && a.browser.tabs.len() > 1u64 {
+            if a.job_running && !a.pending_quit {
+                a.pending_quit = true
+                a.question = "A job is running. Quit anyway? (y/N)"
+                a.message = a.question.clone()
+                a.bad = true
+                a.dirty = true
+            } else if !all && a.browser.tabs.len() > 1u64 {
                 bangercore.Browser.tab_close(mut a.browser)
                 a.dirty = true
             } else {
@@ -905,6 +1035,26 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
     let name = c.name.clone()
     if name == "draw_possible_programs" {
         app_possible_programs(mut a)
+        return .None
+    }
+    if name == "taskview_open" {
+        a.tasks = true
+        a.task_cursor = 0u64
+        a.dirty = true
+        return .None
+    }
+    if name == "taskview_close" {
+        a.tasks = false
+        a.dirty = true
+        return .None
+    }
+    if name == "taskview_move" {
+        if c.rest.contains("down") || c.rest.contains("right") {
+            a.task_cursor += 1u64
+        } else if a.task_cursor > 0u64 {
+            a.task_cursor -= 1u64
+        }
+        a.dirty = true
         return .None
     }
     if name == "tag_toggle" || name == "tag_remove" {

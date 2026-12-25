@@ -56,8 +56,6 @@ fn app_load_config(path: str, home: str) -> bangercore.Config needs { std.sys.Fs
     try { bangercore.load_config(path.clone(), home)? } catch { std.sys.IoError { .. } => move empty }
 }
 
-fn app_quiet(_p: bangercore.Progress) {}
-
 fn app_write(path: str, text: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
@@ -130,27 +128,114 @@ fn app_run_child(c: AppChild) -> bool needs { std.sys.Process } {
     app_spawn(move cmd)
 }
 
-/// Runs one file operation, then reloads the folder and puts the cursor on what it created.
-fn app_run_op(mut a: App, op: bangercore.Op) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let src = std.tasks.CancelSource.new()
-    let tok = std.tasks.CancelSource.token(src)
-    let why = ""
-    let made = try { Option.Some<Vec<str>>(bangercore.run_op(op, tok, app_quiet)?) } catch {
-        std.sys.IoError { kind, path } => {
-            why = "${std.sys.IoKind.message(kind)}: ${path}"
-            Option<Vec<str>>.None
+/// What the session's one worker shares with the loop.
+struct app_JobShared {
+    pending: Option<bangercore.Op> = .None
+    busy: bool = false
+    stop: bool = false
+    done: u64 = 0u64
+    total: u64 = 0u64
+    path: str = ""
+    failed: str = ""
+    finished: bool = false
+    created: Vec<str> = []
+}
+
+/// Report progress into the shared state.
+fn app_job_report(shared: view std.sync.Mutex<app_JobShared>, p: bangercore.Progress) {
+    std.sync.Mutex.with(shared, |s| {
+        s.done = p.done
+        s.total = p.total
+        s.path = p.path.clone()
+    })
+}
+
+/// Lock in a worker's result, or its error, then mark it idle.
+fn app_job_record(shared: view std.sync.Mutex<app_JobShared>, made: Option<Vec<str>>, why: str) {
+    std.sync.Mutex.with(shared, |s| {
+        match made {
+            .Some(paths) => { s.created = paths.clone() },
+            .None => { s.failed = why.clone() },
+        }
+        s.busy = false
+        s.finished = true
+    })
+}
+
+/// Takes the queued operation, marking the worker busy.
+fn app_job_worker_take(shared: view std.sync.Mutex<app_JobShared>) -> Option<bangercore.Op> {
+    std.sync.Mutex.with(shared, |s| -> Option<bangercore.Op> {
+        if s.busy || s.pending.is_none() { return .None }
+        s.busy = true
+        s.finished = false
+        s.failed = ""
+        std.mem.take(mut s.pending)
+    })
+}
+
+fn app_job_worker_stop(shared: view std.sync.Mutex<app_JobShared>) -> bool {
+    std.sync.Mutex.with(shared, |s| -> bool { s.stop })
+}
+
+/// One long-lived worker per session. It takes one operation at a time from the shared slot.
+fn app_job_worker(shared: view std.sync.Mutex<app_JobShared>, move src: std.tasks.CancelSource) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let tok = std.tasks.CancelSource.token(src)
+        if std.tasks.CancelToken.is_cancelled(tok) || app_job_worker_stop(shared) { break }
+        match app_job_worker_take(shared) {
+            .Some(op) => {
+                let why = ""
+                let made = try { Option.Some<Vec<str>>(bangercore.run_op(op, tok, { p => app_job_report(shared, p) })?) } catch {
+                    std.sys.IoError { kind, path } => {
+                        why = "${std.sys.IoKind.message(kind)}: ${path}"
+                        Option<Vec<str>>.None
+                    }
+                }
+                app_job_record(shared, made, why)
+            },
+            .None => {
+                let slept = try { std.tasks.sleep(std.time.millis(10i64))?; true } catch { std.tasks.Cancelled { .. } => false }
+                if !slept { break }
+            },
         }
     }
     std.tasks.CancelSource.close(move src)
-    match made {
-        .Some(paths) => app_after_op(mut a, paths),
-        .None => {
-            // Part of the work may be done, so the folder is read again.
-            app_after_child(mut a)
-            a.message = why
-            a.bad = true
-        },
-    }
+}
+
+/// Hands one operation to the worker, if it is idle.
+fn app_job_submit(shared: view std.sync.Mutex<app_JobShared>, move op: bangercore.Op) -> bool {
+    std.sync.Mutex.with(shared, |s| -> bool {
+        if s.busy { return false }
+        s.pending = .Some(op)
+        s.finished = false
+        s.done = 0u64
+        s.total = 0u64
+        s.path = ""
+        s.failed = ""
+        true
+    })
+}
+
+fn app_job_idle(shared: view std.sync.Mutex<app_JobShared>) -> bool {
+    std.sync.Mutex.with(shared, |s| -> bool { !s.busy })
+}
+
+/// Clears the finished flag after the loop has shown its result.
+fn app_job_clear(shared: view std.sync.Mutex<app_JobShared>) {
+    std.sync.Mutex.with(shared, |s| { s.finished = false })
+}
+
+/// Progress and result of the worker, as the loop sees them.
+fn app_job_snapshot(shared: view std.sync.Mutex<app_JobShared>) -> (bool, u64, u64, str, bool, str, Vec<str>) {
+    std.sync.Mutex.with(shared, |s| -> (bool, u64, u64, str, bool, str, Vec<str>) {
+        (s.busy, s.done, s.total, s.path.clone(), s.finished, s.failed.clone(), s.created.clone())
+    })
+}
+
+/// Cancels the worker and asks it to stop, so a quit leaves no work behind.
+fn app_job_stop(shared: view std.sync.Mutex<app_JobShared>, src: std.tasks.CancelSource) {
+    std.sync.Mutex.with(shared, |s| { s.stop = true })
+    std.tasks.CancelSource.cancel(src)
 }
 
 fn app_source(mut a: App, path: str) needs { std.sys.Fs } {
@@ -175,7 +260,7 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
         }
         let launch: Option<bangercore.Launch> = match app_effect(mut a, e.clone()) {
             .Some(x) => match x {
-                .Run { op } => { app_run_op(mut a, op); .None },
+                .Run { op } => { app_job_start(mut a, op); .None },
                 .Source { path } => { app_source(mut a, path); .None },
                 .Shell { line, flags } => Option.Some(bangercore.plan_shell(line, flags)),
                 .Open { paths, app } => {
@@ -251,7 +336,7 @@ fn app_chrome(a: App) -> Chrome needs { std.sys.Clock } {
         hints: move hints
         message: a.message.clone()
         bad: a.bad
-        progress: Option.None,
+        progress: app_progress(a),
     }
 }
 
@@ -332,6 +417,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         app_print_err("banger: needs a terminal on standard input and output")
         return app_SessionEnd { code: 2i32, child: .None }
     }
+    let end = scope {
     let ws = h.size()
     let cell = app_cell(ws)
     let mut_cols = ws.ws_col
@@ -351,6 +437,10 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
     let code = 0i32
     let child: Option<AppChild> = .None
     let quit = false
+    // One worker per session, borrowed through this scope's fork.
+    let job_shared = std.sync.Mutex.new<app_JobShared>(app_JobShared {})
+    let job_cancel = std.tasks.CancelSource.new()
+    let job_task = fork { app_job_worker(job_shared, std.tasks.CancelSource.share(job_cancel)) }
     let start = std.mem.take(mut a.later)
     for e in app_start(mut a) { start.push(e.clone()) }
     // Answers come from other tasks, which cannot wake this loop. It looks often for a while after a
@@ -367,6 +457,21 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         let results = bangercore.Loader.poll(mut l)
         if !results.is_empty() { busy_until = h.now() + 2_000_000_000u64 }
         for r in move results { app_loaded(mut a, move r) }
+        // Read the worker; a finished job shows its result, then the next one is handed over.
+        let (job_busy, job_done, job_total, job_path, job_finished, job_failed, job_created) = app_job_snapshot(job_shared)
+        if job_busy && !job_finished {
+            app_job_progress(mut a, bangercore.Progress { done: job_done, total: job_total, path: job_path })
+        }
+        if job_finished {
+            let _ = app_job_finished(mut a, job_created, job_failed)
+            app_job_clear(job_shared)
+        }
+        if app_job_wants(a) && app_job_idle(job_shared) {
+            match app_job_take(mut a) {
+                .Some(op) => { let _ = app_job_submit(job_shared, op) },
+                .None => {},
+            }
+        }
         app_pump(mut a, mut l, mut_cols, mut_rows)
         if a.dirty {
             a.dirty = false
@@ -425,12 +530,18 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         if a.quit || child is .Some(_) { break }
     }
     // A session's images do not outlive it; Kitty must clear them before the terminal is restored.
+    app_job_stop(job_shared, job_cancel)
+    let _ = std.tasks.Task.join_ok<()>(move job_task)
+    std.tasks.CancelSource.close(move job_cancel)
+    let _ = std.sync.Mutex.into_inner(move job_shared)
     let clear = std.bytes.of_str(app_clear_images)
     let _ = h.write(clear.view_of())
     let hc = terminal.Host.close(move h)
     terminal.WakeChannel.close(move wake)
     let final_code = if hc != 0i32 { hc } else { code }
     app_SessionEnd { code: final_code, child: child }
+    }
+    end
 }
 
 /// Opens a fresh host and runtime for each session, so `$EDITOR` and shells own the terminal.

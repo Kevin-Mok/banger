@@ -615,3 +615,60 @@ test "a bulk rename plan waits for y and then runs every operation" {
     assert effects[0u64] == bangercore.Effect.Run { op: bangercore.Op.Rename { from: "/home/u/p/a.txt", to: "/home/u/p/c.txt" } }
     assert a.bulk_ops.is_empty()
 }
+
+test "a file operation starts in the background and the next one queues" {
+    let a = app_test_new([])
+    app_job_start(mut a, bangercore.Op.MakeDir { path: "/home/u/p/new".clone() })
+    assert a.job_running
+    assert a.job_title == "mkdir"
+    assert a.progress is .Some(_)
+    assert app_job_wants(a)
+    match app_job_take(mut a) {
+        .Some(op) => assert op == bangercore.Op.MakeDir { path: "/home/u/p/new" },
+        .None => assert false,
+    }
+    app_job_start(mut a, bangercore.Op.Touch { path: "/home/u/p/f".clone() })
+    assert a.job_queue.len() == 1u64
+    assert !app_job_wants(a)
+}
+
+test "a finished job reloads the folder and starts the queued operation" {
+    let a = app_test_new([])
+    app_job_start(mut a, bangercore.Op.MakeDir { path: "/home/u/p/x".clone() })
+    let _ = app_job_take(mut a)
+    app_job_start(mut a, bangercore.Op.Touch { path: "/home/u/p/y".clone() })
+    match app_job_finished(mut a, ["/home/u/p/x".clone()], "") {
+        .Some(op) => assert op == bangercore.Op.Touch { path: "/home/u/p/y" },
+        .None => assert false,
+    }
+    assert a.job_running && a.job_title == "touch"
+    assert a.reload == .Some("/home/u/p")
+    assert a.focus_after == .Some("/home/u/p/x")
+}
+
+test "quitting with a job running asks first and cancels on yes" {
+    let a = app_test_new([])
+    app_job_start(mut a, bangercore.Op.MakeDir { path: "/home/u/p/new".clone() })
+    let _ = app_effect(mut a, bangercore.Effect.Quit { all: false })
+    assert a.pending_quit && !a.quit
+    assert a.message.contains("job is running")
+    let _ = app_key(mut a, app_test_key(110u32, 0u8))
+    assert !a.pending_quit && !a.quit && !a.cancel_job
+    let _ = app_effect(mut a, bangercore.Effect.Quit { all: false })
+    let _ = app_key(mut a, app_test_key(121u32, 0u8))
+    assert a.quit && a.cancel_job
+}
+
+test "the task view shows the running job and closes" {
+    let a = app_test_new([])
+    app_job_start(mut a, bangercore.Op.Paste { sources: ["/home/u/p/a".clone()], into: "/home/u/p".clone(), cut: false, overwrite: false, append: false })
+    app_job_progress(mut a, bangercore.Progress { done: 1u64, total: 3u64, path: "/home/u/p/a".clone() })
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "taskview_open" } })
+    assert a.tasks
+    let app = tui.TestApp.new<Msg>(60u16, 4u16)
+    app.draw { mut v => app_draw(a, app_test_chrome(), mut v) }
+    assert app.contains("copy 1 items")
+    assert app.contains("1/3")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "taskview_close" } })
+    assert !a.tasks
+}

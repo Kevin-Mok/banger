@@ -4,6 +4,10 @@ namespace banger
 pub struct Chrome {
     user: str = ""
     host: str = ""
+    /// Shown as `~` in the title.
+    home: str = ""
+    /// The selected file's date, already in local time.
+    when: str = ""
     console: Option<bangercore.Console> = .None
     hints: Vec<(str, str)> = []
     message: str = ""
@@ -25,7 +29,7 @@ pub fn draw(b: bangercore.Browser, p: bangercore.Preview, c: Chrome, mut v: tui.
     let body_h = rows - 2u16
     let here = view_here(b)
     v.col(width: .Fill, height: .Fill) { v =>
-        v.text_untrusted(view_title(c, here), width: .Fill, height: .fixed(1), cut: .Right, bold: true)
+        v.text_untrusted(view_title(b, c), width: .Fill, height: .fixed(1), cut: .Right, bold: true)
         v.col(width: .Fill, height: .fixed(body_h)) { v =>
             v.row(width: .Fill, height: .Fill) { v =>
                 v.col(width: .fixed(parent_w), height: .Fill) { v =>
@@ -41,7 +45,16 @@ pub fn draw(b: bangercore.Browser, p: bangercore.Preview, c: Chrome, mut v: tui.
                 }
             }
         }
-        v.text_untrusted(view_status(b, c), width: .Fill, height: .fixed(1), cut: .Right, foreground: view_status_color(c))
+        match c.console {
+            .Some(con) => view_console(mut v, con),
+            .None => {
+                let place = view_place(b)
+                v.row(width: .Fill, height: .fixed(1)) { v =>
+                    v.text_untrusted(view_status(b, c), width: .Fill, height: .fixed(1), cut: .Right, foreground: view_status_color(c))
+                    v.text(place, width: .fixed(place.len().to_u16()), height: .fixed(1))
+                }
+            }
+        }
     }
 }
 
@@ -74,7 +87,7 @@ priv fn view_columns(cols: u16) -> (u16, u16, u16) {
 }
 
 /// Draws one column: its error, its empty or loading notice, or the rows the screen holds.
-priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, height: u16, current: bool, bar: bool) {
+priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, height: u16, current: bool, gap: bool) {
     match b.columns.get_view(path) {
         .None => ()
         .Some(col) => {
@@ -94,34 +107,39 @@ priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, heig
             let first = bangercore.scroll_top(col.cursor, col.top, len, height.to_u64())
             let end = if first + height.to_u64() > len { len } else { first + height.to_u64() }
             for idx in first..end {
-                view_row(mut v, b, col, idx, current, bar)
+                view_row(mut v, b, col, idx, current, gap)
             }
         }
     }
 }
 
-/// Draws one visible row: icon, name, size and the column's right bar.
-priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Column, idx: u64, current: bool, bar: bool) {
+/// Draws one visible row: icon, tag, name, size and the gap before the preview.
+priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Column, idx: u64, current: bool, gap: bool) {
     let kind = col.entries[idx].kind
     let dir = col.entries[idx].is_dir()
     let in_visual = current && view_in_visual(b.visual, col.cursor, idx)
-    let selected = current && idx == col.cursor
-    let marked = b.marked.contains_str(view_join(col.path, col.entries[idx].name))
+    let selected = idx == col.cursor
+    let path = view_join(col.path, col.entries[idx].name)
+    let marked = b.marked.contains_str(path)
+    let tag = b.tagged.lookup(path) ?? ""
     let background = if selected { tui.Color.ansi(8) } else { tui.Color.default() }
-    let foreground = if in_visual { tui.Color.ansi(6) } else if marked { tui.Color.ansi(1) } else { tui.Color.default() }
-    let bold = dir || (!current && idx == col.cursor)
+    let foreground = if in_visual { tui.Color.ansi(6) } else if marked { tui.Color.ansi(1) } else if selected { tui.Color.ansi(15) } else { view_kind_color(col.entries[idx]) }
+    let bold = dir
     let dim = in_visual && b.visual_reverse
     v.row(width: .Fill, height: .fixed(1)) { v =>
         let icon = bangercore.icon_for(col.entries[idx].name, kind)
         if icon.glyph != 0u32 {
             v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
         }
+        if !tag.is_empty() {
+            v.text_untrusted(tag, width: .fixed(1), height: .fixed(1), foreground: tui.Color.ansi(1), bold: true)
+        }
         v.text_untrusted(col.entries[idx].name, width: .Fill, height: .fixed(1), cut: .Middle, foreground: foreground, background: background, bold: bold, dim: dim)
         if current {
             v.text(view_size(col.entries[idx]), width: .fixed(6), height: .fixed(1), cut: .Right, align: .End, foreground: foreground, background: background)
         }
-        if bar {
-            v.text("|", width: .fixed(1), height: .fixed(1), foreground: tui.Color.ansi(8))
+        if gap {
+            v.text(" ", width: .fixed(1), height: .fixed(1))
         }
     }
 }
@@ -155,7 +173,7 @@ priv fn view_preview(mut v: tui.View<Msg>, p: bangercore.Preview, height: u16) {
                     if icon.glyph != 0u32 {
                         v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
                     }
-                    v.text_untrusted(entries[i].name, width: .Fill, height: .fixed(1), cut: .Middle, bold: entries[i].is_dir())
+                    v.text_untrusted(entries[i].name, width: .Fill, height: .fixed(1), cut: .Middle, foreground: view_kind_color(entries[i]), bold: entries[i].is_dir())
                 }
             }
         }
@@ -174,29 +192,21 @@ priv fn view_in_visual(start_at: Option<u64>, cursor: u64, idx: u64) -> bool {
     }
 }
 
-/// The status line: the console when open, otherwise path, counts, message, progress and hints.
+/// The left of the status line: a message, or else the selected file's details, then progress and hints.
 priv fn view_status(b: bangercore.Browser, c: Chrome) -> str {
     let out = std.text.with_capacity(160u64)
-    match c.console {
-        .Some(con) => {
-            out.push(":")
-            out.push(con.text)
-            return out
-        }
-        .None => ()
-    }
-    match b.visual {
-        .Some(_) => out.push("-- VISUAL -- "),
-        .None => ()
-    }
-    out.push(view_here(b))
-    out.push("  ")
-    out.push(view_count(b))
-    let marked = b.marked.len()
-    if marked > 0u64 { out.push("  ${marked} marked") }
+    if b.visual is .Some(_) { out.push("-- VISUAL -- ") }
     if c.message.len() > 0u64 {
-        out.push("  ")
         out.push(c.message)
+    } else {
+        match b.selected() {
+            .Some(e) => {
+                out.push(view_mode(e))
+                if !e.is_dir() { out.push("  ${bangercore.human_size(e.size)}") }
+                if c.when.len() > 0u64 { out.push("  ${c.when}") }
+            }
+            .None => ()
+        }
     }
     match c.progress {
         .Some(pr) => {
@@ -214,16 +224,76 @@ priv fn view_status(b: bangercore.Browser, c: Chrome) -> str {
     out
 }
 
-/// `user@host: path`, dropping whichever part the chrome does not know.
-priv fn view_title(c: Chrome, here: str) -> str {
+/// The right of the status line: marked files and the cursor's place in the folder.
+priv fn view_place(b: bangercore.Browser) -> str {
+    let marked = b.marked.len()
+    let at = match b.columns.get_view(view_here(b)) {
+        .Some(col) => if col.entries.is_empty() { "0/0" } else { "${col.cursor + 1u64}/${col.entries.len()}" },
+        .None => "",
+    }
+    if marked > 0u64 { "  ${marked} marked  ${at}" } else { "  ${at}" }
+}
+
+/// The console line. The character the next key goes before is drawn in reverse.
+priv fn view_console(mut v: tui.View<Msg>, con: bangercore.Console) {
+    let n = con.text.len()
+    if terminal.has_term_hazard(con.text) || con.cursor > n {
+        v.text_untrusted(":${con.text}", width: .Fill, height: .fixed(1), cut: .Right)
+        return
+    }
+    let end = con.cursor + 1u64
+    while end < n && !con.text.is_char_boundary(end) { end += 1u64 }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span(":${con.text[0u64..con.cursor]}")
+        v.span(if con.cursor < n { con.text[con.cursor..end].clone() } else { " " }, foreground: tui.Color.ansi(0), background: tui.Color.ansi(7))
+        if end < n { v.span(con.text[end..n]) }
+    }
+}
+
+/// `-rw-r--r--`, with the kind in front.
+priv fn view_mode(e: bangercore.Entry) -> str {
+    let out = std.text.with_capacity(10u64)
+    out.push(match e.kind {
+        .Dir => "d",
+        .LinkFile | .LinkDir | .LinkBroken => "l",
+        _ => "-",
+    })
+    let letters = "rwxrwxrwx"
+    for i in 0u64..9u64 {
+        out.push(if (e.mode >> (8u64 - i).to_u16()) & 1u16 == 1u16 { letters[i..i + 1u64] } else { "-" })
+    }
+    out
+}
+
+/// Folders blue, links cyan and programs green, as `ls` does.
+priv fn view_kind_color(e: bangercore.Entry) -> tui.Color {
+    match e.kind {
+        .Dir => tui.Color.ansi(4),
+        .LinkFile | .LinkDir | .LinkBroken => tui.Color.ansi(6),
+        _ => if (e.mode & 0o111u16) != 0u16 { tui.Color.ansi(2) } else { tui.Color.default() },
+    }
+}
+
+/// `user@host:path` of the selected file, with home as `~`.
+priv fn view_title(b: bangercore.Browser, c: Chrome) -> str {
     let out = std.text.with_capacity(96u64)
     if c.user.len() > 0u64 { out.push(c.user) }
     if c.host.len() > 0u64 {
         if out.len() > 0u64 { out.push("@") }
         out.push(c.host)
     }
-    if out.len() > 0u64 { out.push(": ") }
-    out.push(here)
+    if out.len() > 0u64 { out.push(":") }
+    let here = view_here(b)
+    let path = match b.selected() {
+        .Some(e) => view_join(here, e.name),
+        .None => here,
+    }
+    if c.home.len() > 1u64 && (path == c.home || path.starts_with("${c.home}/")) {
+        out.push("~")
+        out.push(path[c.home.len()..path.len()])
+    } else {
+        out.push(path)
+    }
     out
 }
 
@@ -231,14 +301,6 @@ priv fn view_title(c: Chrome, here: str) -> str {
 priv fn view_status_color(c: Chrome) -> tui.Color {
     if c.bad && c.message.len() > 0u64 { return tui.Color.ansi(1) }
     tui.Color.default()
-}
-
-/// The row count of the current folder, for the status line.
-priv fn view_count(b: bangercore.Browser) -> str {
-    match b.columns.get_view(view_here(b)) {
-        .Some(col) => "${col.entries.len()} items",
-        .None => ""
-    }
 }
 
 /// The folder the current tab is in.

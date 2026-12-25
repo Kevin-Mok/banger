@@ -120,10 +120,56 @@ test "preview_area is empty at 70 by 24 and 20 by 5" {
 
 test "draw leaves the preview area blank for an image" {
     let app = screen(160, 45, browser([file("x.txt")], 0), bangercore.Preview.Image { png: "/tmp/x.png", width: 10, height: 10 })
-    // Everything right of the current column's border belongs to the image.
-    let first = app.row(1).split("|")
-    assert first.len() == 2 && first[0].contains("x.txt")
-    assert first[1].trim() == ""
+    // The size ends the current column. Everything right of it belongs to the image.
+    let first = app.row(1)
+    assert first.contains("x.txt") && first.trim().ends_with("${bangercore.human_size(0u64)}")
+    for y in 3u64..44u64 { assert app.row(y).trim() == "" }
 }
 
 
+
+fn view_test_drawn(b: bangercore.Browser, c: Chrome) -> tui.TestApp<Msg> {
+    let app = tui.TestApp.new<Msg>(120u16, 20u16)
+    app.draw { mut v => draw(b, .Empty, c, mut v) }
+    app
+}
+
+test "the title names the selected file and shortens home" {
+    let c = Chrome { user: "me", host: "box", home: "/home/u" }
+    assert view_test_drawn(browser([file("x.txt")], 0), c).row(0).contains("me@box:~/p/x.txt")
+    let other = Chrome { home: "/home/uma" }
+    assert view_test_drawn(browser([file("x.txt")], 0), other).row(0).contains("/home/u/p/x.txt")
+}
+
+test "the parent column marks the folder that is open" {
+    let b = browser([], 0)
+    let s = view_test_drawn(b, Chrome {}).ansi_str()
+    assert s.contains("100m")
+}
+
+test "the status line shows details, and a message in their place" {
+    let e = bangercore.Entry { name: "x.txt", kind: .File, size: 2048, mode: 0o644 }
+    let b = browser([e, file("y")], 0)
+    let row = view_test_drawn(b, Chrome { when: "2026-01-02 03:04" }).row(19)
+    assert row.contains("-rw-r--r--") && row.contains("2026-01-02 03:04") && row.contains("1/2")
+    let said = view_test_drawn(b, Chrome { message: "copied", when: "2026-01-02 03:04" }).row(19)
+    assert said.contains("copied") && !said.contains("-rw-r--r--") && said.contains("1/2")
+}
+
+fn view_test_console(cursor: u64) -> tui.TestApp<Msg> {
+    let c = Chrome { console: .Some(bangercore.Console { text: "aéb", cursor: cursor }) }
+    view_test_drawn(browser([file("x.txt")], 0), c)
+}
+
+test "the console shows where the next key goes" {
+    let middle = view_test_console(3u64).ansi_str()
+    assert view_test_console(1u64).ansi_str() != middle
+    assert view_test_console(4u64).ansi_str() != middle
+    assert view_test_console(1u64).row(19).contains(":aéb")
+}
+
+test "a tag shows beside its file" {
+    let b = browser([file("x.txt")], 0)
+    b.tagged.insert("/home/u/p/x.txt", "*")
+    assert view_test_drawn(b, Chrome {}).row(1).contains("*")
+}

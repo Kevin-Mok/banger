@@ -165,8 +165,16 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
     child
 }
 
+/// A file date in local time, or nothing when the date is out of range.
+fn app_when(ns: i64) -> str needs { std.sys.Clock } {
+    match try std.time.local(std.time.Timestamp { ns: ns }) {
+        .Ok(d) => std.time.format_civil(d, "%Y-%m-%d %H:%M"),
+        .Err(_) => "",
+    }
+}
+
 /// The chrome line above the status: who we are, the console, hints and the message.
-fn app_chrome(a: App) -> Chrome {
+fn app_chrome(a: App) -> Chrome needs { std.sys.Clock } {
     let console: Option<bangercore.Console> = match a.console {
         .Some(c) => .Some(c.clone()),
         .None => .None,
@@ -175,6 +183,11 @@ fn app_chrome(a: App) -> Chrome {
     Chrome {
         user: a.user.clone()
         host: a.host.clone()
+        home: a.home.clone()
+        when: match a.browser.selected() {
+            .Some(e) => app_when(e.mtime_ns),
+            .None => "",
+        }
         console: move console
         hints: move hints
         message: a.message.clone()
@@ -249,7 +262,7 @@ fn app_cell(ws: terminal.Winsize) -> (u16, u16) {
 
 /// One terminal session. It closes its host on every exit, including a child request.
 fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup,
 } {
@@ -361,7 +374,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
 
 /// Opens a fresh host and runtime for each session, so `$EDITOR` and shells own the terminal.
 fn app_sessions(mut a: App, mut l: bangercore.Loader) -> i32 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup,
 } {
@@ -418,7 +431,7 @@ fn app_check_config(args: Args, rc: str, home: str) -> u8 needs { std.sys.Env, s
 }
 
 fn app_run(move args: Args) -> u8 needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup,
 } {
@@ -445,7 +458,7 @@ fn app_run(move args: Args) -> u8 needs {
     let a = App.new(path, bangercore.ListOptions {}, move cfg, home.clone(), confdir.clone(), app_editor())
     a.start_cmds = args.cmds.clone()
     a.user = app_env("USER", "")
-    a.host = app_read("/etc/hostname").trim().clone()
+    a.host = app_env("HOSTNAME", app_read("/etc/hostname").trim())
     a.choosing = !args.choosefile.is_empty()
     if !select.is_empty() { a.focus_after = .Some(select) }
     a.rules = bangercore.parse_rifle(app_read(std.path.join(confdir, "rifle.conf")))
@@ -482,7 +495,7 @@ fn app_run(move args: Args) -> u8 needs {
 
 pub fn main() -> u8 {
     provide {
-        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
         std.os.Libc, std.os.ExitCleanup,
         std.tasks.Tasks = std.tasks.PoolTasks,

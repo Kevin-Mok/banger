@@ -43,6 +43,8 @@ pub struct App {
     pub request_key: str = ""
     /// A folder `dispatch` asked to reload (`set sort`, `reload_cwd`).
     pub reload: Option<str> = .None
+    /// `--cmd` lines, run once at start and then cleared.
+    pub start_cmds: Vec<str> = []
 }
 
 /// Parses one chord; a malformed bind is skipped, the way `--check-config` reports it.
@@ -104,6 +106,15 @@ pub fn app_reload(mut a: App, move cfg: bangercore.Config) {
 pub fn app_show_images(mut a: App, images: bool) {
     a.images = images
     a.dirty = true
+}
+
+/// The `--cmd` lines still waiting, as effects, then clears them.
+pub fn app_start(mut a: App) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = Vec.new<bangercore.Effect>()
+    for line in std.mem.take(mut a.start_cmds) {
+        for e in app_command(mut a, line.clone(), .None) { out.push(e.clone()) }
+    }
+    out
 }
 
 /// Sets the visible row count used for page moves.

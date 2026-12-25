@@ -58,6 +58,10 @@ fn app_load_config(path: str, home: str) -> bangercore.Config needs { std.sys.Fs
 
 fn app_quiet(_p: bangercore.Progress) {}
 
+fn app_write(path: str, text: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
 fn app_is_text(path: str) -> bool {
     let lower = std.text.ascii_lower_str(path.clone())
     let exts = [".txt", ".md", ".markdown", ".rst", ".py", ".rs", ".c", ".h", ".cpp", ".hpp", ".go", ".lua", ".sh", ".fish", ".zsh", ".bash", ".json", ".toml", ".yaml", ".yml", ".ini", ".conf", ".cfg", ".log", ".csv", ".tex", ".nix", ".js", ".ts", ".jsx", ".tsx", ".css", ".html", ".xml", ".sql", ".java", ".kt", ".rb", ".php", ".swift", ".zig", ".blood", ".desktop", ".rules", ".mk"]
@@ -267,6 +271,14 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
     let code = 0i32
     let child: Option<app_Child> = .None
     let quit = false
+    let start = app_start(mut a)
+    match app_run_effects(mut a, start, l) {
+        .Some(c) => {
+            child = .Some(c)
+        },
+        .None => {},
+    }
+    if a.quit || child is .Some(_) { quit = true }
     while !quit && h.is_tty() {
         let results = bangercore.Loader.poll(mut l)
         for r in results { app_loaded(mut a, r.clone()) }
@@ -394,6 +406,7 @@ fn app_run(move args: Args) -> u8 needs {
     let cfg = app_load_config(rc, home)
     let path = app_resolve(args.path)
     let a = App.new(path, bangercore.ListOptions {}, move cfg, home.clone(), confdir.clone(), app_editor())
+    a.start_cmds = args.cmds.clone()
     a.user = app_env("USER", "")
     a.host = app_env("HOSTNAME", "")
     a.images = app_images_available()
@@ -411,6 +424,14 @@ fn app_run(move args: Args) -> u8 needs {
         session_code
     }
     bangercore.Loader.close(move l)
+    let chosen = match a.browser.selected() {
+        .Some(e) => std.path.join(a.browser.here(), e.name.clone()),
+        .None => "".clone(),
+    }
+    let here = a.browser.here()
+    if !args.choosedir.is_empty() { app_write(args.choosedir, "${here}\n") }
+    if !args.selectfile.is_empty() && !chosen.is_empty() { app_write(args.selectfile, "${chosen}\n") }
+    if !args.choosefile.is_empty() && !chosen.is_empty() { app_write(args.choosefile, "${chosen}\n") }
     if code < 0i32 || code > 255i32 { return 1u8 }
     code.to_u8()
 }

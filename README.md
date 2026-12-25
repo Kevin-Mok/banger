@@ -1,5 +1,7 @@
 # [b]anger
 
+![banger in kitty: the parent folder, three pictures, and a preview of the selected one](assets/image-preview.png)
+
 **A file manager inspired by [ranger](https://github.com/ranger/ranger), written in
 [Blood](https://github.com/anomalyco/blood).**
 
@@ -13,10 +15,11 @@ command returns a list of effects instead of touching the disk, so the risky par
 manager (deleting, renaming, permissions, strange file names) are tested without risking a
 real file. The core and both interfaces have over 600 tests.
 
-> **Status: in progress, not usable yet.** The shared parts are built and tested. The two
-> programs, `banger` and `banger-gui`, are still being put together, so for now they only
-> print a message and stop. The rest of this page describes version 0.1.0 as planned.
-> Screenshots will follow when there is a real program to show.
+> **Status: early.** The terminal program `banger` runs: moving, opening, copying, renaming,
+> deleting, tabs, marks, and code and image previews. Some commands still answer "not wired
+> yet", among them bookmarks, searching, tagging, bulk rename and the help pager. The window,
+> `banger-gui`, only prints a message for now. The rest of this page describes version 0.1.0
+> as planned.
 
 The name is **ranger** with its first letter swapped for the **b** of Blood: `[b]anger`. The
 command is `banger`. This is a separate project, not made or endorsed by the ranger team. It
@@ -41,6 +44,8 @@ run.
 | Scripts | Bash | Building, checking and installing need nothing else. |
 
 ## How it fits together
+
+![banger showing highlighted Python beside the file list](assets/code-preview.png)
 
 | Folder | What it holds |
 |---|---|

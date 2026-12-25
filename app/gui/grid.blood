@@ -1,7 +1,238 @@
 /// Photo grid with folder mosaics.
 namespace rbgui
 
-pub fn grid(_b: rbcore.Browser, _pool: ImagePool, _tile: f32, mut v: ui.View<Msg>) { v.label("") }
+priv fn grid_ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn grid_is_image(name: str) -> bool {
+    let lower: str = std.text.ascii_lower_str(name)
+    let parts: Vec<str> = lower.split(".")
+    if parts.len() < 2u64 { return false }
+    let ext: str = parts[parts.len() - 1u64].clone()
+    match ext {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "svg" | "ico" |
+        "heic" | "heif" | "avif" => true
+        _ => false
+    }
+}
 
 /// Where `n` photos go in a folder tile. At most 5 are placed.
-pub fn mosaic(_n: u64, _w: f32, _h: f32) -> Vec<ui.Rect> { [] }
+pub fn mosaic(n: u64, w: f32, h: f32) -> Vec<ui.Rect> {
+    let rs: Vec<ui.Rect> = []
+    if n == 0u64 || !(w > 0.0) || !(h > 0.0) { return rs }
+    let k: u64 = std.num.min<u64>(n, 5u64)
+    let half_w: f32 = w / 2.0
+    let half_h: f32 = h / 2.0
+    let third_w: f32 = w / 3.0
+    let third_h: f32 = h / 3.0
+    match k {
+        1u64 => rs.push(ui.Rect { x: 0.0, y: 0.0, w, h })
+        2u64 => {
+            rs.push(ui.Rect { x: 0.0, y: 0.0, w: half_w, h })
+            rs.push(ui.Rect { x: half_w, y: 0.0, w: half_w, h })
+        }
+        3u64 => {
+            rs.push(ui.Rect { x: 0.0, y: 0.0, w: half_w, h })
+            rs.push(ui.Rect { x: half_w, y: 0.0, w: half_w, h: half_h })
+            rs.push(ui.Rect { x: half_w, y: half_h, w: half_w, h: half_h })
+        }
+        4u64 => {
+            let two_w: f32 = third_w * 2.0
+            let two_h: f32 = third_h * 2.0
+            rs.push(ui.Rect { x: 0.0, y: 0.0, w: two_w, h: two_h })
+            rs.push(ui.Rect { x: two_w, y: 0.0, w: third_w, h: two_h })
+            rs.push(ui.Rect { x: 0.0, y: two_h, w: two_w, h: third_h })
+            rs.push(ui.Rect { x: two_w, y: two_h, w: third_w, h: third_h })
+        }
+        5u64 => {
+            let two_h: f32 = third_h * 2.0
+            rs.push(ui.Rect { x: 0.0, y: 0.0, w: half_w, h: two_h })
+            rs.push(ui.Rect { x: half_w, y: 0.0, w: half_w, h: third_h })
+            rs.push(ui.Rect { x: half_w, y: third_h, w: half_w, h: third_h })
+            rs.push(ui.Rect { x: 0.0, y: two_h, w: half_w, h: third_h })
+            rs.push(ui.Rect { x: half_w, y: two_h, w: half_w, h: third_h })
+        }
+        _ => ()
+    }
+    rs
+}
+
+/// The photos in a loaded column, first five only.
+priv fn grid_photos(b: rbcore.Browser, folder: str) -> Vec<str> {
+    let photos: Vec<str> = []
+    let col = match b.columns.get_view_str(folder) {
+        .None => return photos
+        .Some(col) => col
+    }
+    if !col.loaded { return photos }
+    for i in 0..col.entries.len() {
+        let entry = col.entries[i]
+        if entry.kind is .File && grid_is_image(entry.name) {
+            photos.push(entry.name.clone())
+            if photos.len() == 5u64 { break }
+        }
+    }
+    photos
+}
+
+priv fn grid_in_visual(visual: Option<u64>, cursor: u64, index: u64) -> bool {
+    match visual {
+        .None => false
+        .Some(start) => {
+            let lo: u64 = std.num.min<u64>(start, cursor)
+            let hi: u64 = std.num.max<u64>(start, cursor)
+            index >= lo && index <= hi
+        }
+    }
+}
+
+priv fn grid_tile_style(mut v: ui.View<Msg>, selected: bool, marked: bool) -> ui.StyleId {
+    let rgb: u32 = if selected { ACCENT } else if marked { RAISED } else { SURFACE }
+    v.style(ui.Style { bg: .Some(grid_ink(rgb)), radius: RADIUS })
+}
+
+priv fn grid_photo(pool: ImagePool, path: str, w: f32, h: f32, mut v: ui.View<Msg>) {
+    match pool.get(path) {
+        .Some(image) => v.image("photo", ui.Size { w, h }, image)
+        .None => {
+            let style = v.style(ui.Style { bg: .Some(grid_ink(RAISED)), radius: RADIUS })
+            v.rect("photo", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style })
+        }
+    }
+}
+
+priv fn grid_icon(name: str, kind: rbcore.Kind, tile: f32, mut v: ui.View<Msg>) {
+    let icon = rbcore.icon_for(name.clone(), kind)
+    let glyph: str = std.text.from_scalar(icon.glyph)
+    let style = v.style(ui.Style { color: .Some(grid_ink(TEXT)) })
+    v.col("icon-wrap", ui.Box {
+        w: .Fixed { pt: tile }
+        h: .Fixed { pt: tile }
+        align: .Center
+        justify: .Center
+        style
+    }) { mut v =>
+        v.icon("icon", glyph, ui.Size { w: tile / 2.0, h: tile / 2.0 }, ui.IconSpec {
+            kind: .Emoji
+            tint: .StyleInk
+        })
+    }
+}
+
+/// One pane, placed at `r` inside a `tile` square.
+priv fn grid_pane(index: u64, pane: u64, tile: f32, r: ui.Rect, path: str, pool: ImagePool, mut v: ui.View<Msg>) {
+    let key: str = "pane ${index}-${pane}"
+    v.col(key, ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: tile } }) { mut v =>
+        v.spacer("down", .Fill, .Fixed { pt: r.y })
+        v.row("across", ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: r.h } }) { mut v =>
+            v.spacer("right", .Fixed { pt: r.x }, .Fill)
+            grid_photo(pool, path.clone(), r.w, r.h, mut v)
+        }
+    }
+}
+
+priv fn grid_icon_tile(b: rbcore.Browser, name: str, kind: rbcore.Kind, path: str, tile: f32, pool: ImagePool, mut v: ui.View<Msg>) {
+    if kind is .Dir | .LinkDir {
+        let photos = grid_photos(b, path.clone())
+        if photos.len() > 0u64 {
+            let rs = mosaic(photos.len(), tile, tile)
+            for i in 0..rs.len() {
+                grid_pane(0u64, i, tile, rs[i], photos[i].clone(), pool, mut v)
+            }
+            return
+        }
+    }
+    if kind is .File | .LinkFile && grid_is_image(name) {
+        grid_photo(pool, path, tile, tile, mut v)
+        return
+    }
+    grid_icon(name, kind, tile, mut v)
+}
+
+priv fn grid_tile(b: rbcore.Browser, pool: ImagePool, tile: f32, index: u64, name: str, kind: rbcore.Kind, cursor: u64, mut v: ui.View<Msg>) {
+    let here: str = b.here()
+    let path: str = std.path.join(here.clone(), name.clone())
+    let selected: bool = index == cursor
+    let marked: bool = b.marked.contains_str(path) || grid_in_visual(b.visual, cursor, index)
+    let style = grid_tile_style(mut v, selected, marked)
+    v.stack_ix(index, ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: tile }, style }) { mut v =>
+        v.on_click(.Select { index })
+        grid_icon_tile(b, name, kind, path.clone(), tile, pool, mut v)
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button: .Left, clicks } => if clicks >= 2u32 { .Send(.Open { index }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+priv fn grid_tiles(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+    let here: str = b.here()
+    let col = match b.columns.get_view_str(here) {
+        .None => return
+        .Some(col) => col
+    }
+    let n: u64 = col.entries.len()
+    let available: f32 = std.f32.max(v.width(), tile)
+    let per: f32 = tile + GAP
+    let cols: u64 = std.num.max<u64>(std.f32.floor((available + GAP) / per).to_u64(), 1u64)
+    let rows: u64 = (n + cols - 1u64) / cols
+    let row_h: f32 = tile + GAP
+    let heights: Vec<i64> = []
+    let heads: Vec<bool> = []
+    for _ in 0..rows {
+        heights.push(ui.engine.units(row_h))
+        heads.push(false)
+    }
+    let list = ui.VList.from(rows, 0u64, heights, heads, v.height(), 0.0)
+    let top_row: u64 = col.top / cols
+    let _ = list.scroll_to(top_row.to_i64() * ui.engine.units(row_h))
+    let at = list.shown()
+    v.list("grid-tiles", ui.Box { h: .Fill }, at, |mut v| {
+        for row in at.first..at.end {
+            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: row_h } }) { mut v =>
+                let first: u64 = row * cols
+                let last: u64 = std.num.min<u64>(first + cols, n)
+                for index in first..last {
+                    let entry = col.entries[index]
+                    grid_tile(b, pool, tile, index, entry.name.clone(), entry.kind, col.cursor, mut v)
+                }
+            }
+        }
+    })
+}
+
+priv fn grid_say(mut v: ui.View<Msg>, text: str) {
+    let style = v.style(ui.Style { color: .Some(grid_ink(MUTED)) })
+    v.col("grid-message", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        style
+    }) { mut v =>
+        v.text("grid-message-text", text, ui.StyleId.none())
+    }
+}
+
+/// `tile` is each tile's width in points; rows show only what the window can.
+pub fn grid(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+    let size: f32 = if std.f32.is_finite(tile) && tile > 0.0 { tile } else { 1.0 }
+    let here: str = b.here()
+    let col = match b.columns.get_view_str(here) {
+        .None => { grid_say(mut v, "Loading folder"); return }
+        .Some(col) => col
+    }
+    if !col.loaded {
+        grid_say(mut v, "Loading folder")
+        return
+    }
+    if !col.error.is_empty() {
+        let why: str = col.error.clone()
+        grid_say(mut v, "Cannot read this folder: ${why}")
+        return
+    }
+    if col.entries.is_empty() {
+        grid_say(mut v, "This folder is empty")
+        return
+    }
+    grid_tiles(b, pool, size, mut v)
+}

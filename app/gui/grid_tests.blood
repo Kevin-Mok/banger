@@ -1,0 +1,233 @@
+namespace rbgui
+
+// The grid draws from plain values, so every case builds its folder from names
+// and kinds instead of touching the disk.
+
+priv struct GridTestDir {
+    name: str
+    images: Vec<str> = []
+    loaded: bool = true
+}
+
+priv struct GridTestApp {
+    names: Vec<str> = []
+    kinds: Vec<rbcore.Kind> = []
+    cursor: u64 = 0
+    marked: Vec<str> = []
+    visual: Option<u64> = .None
+    /// 0 is a loaded folder, 1 is loading, 2 is a failed folder.
+    state: u8 = 0
+    folder: Option<GridTestDir> = .None
+    tile: f32 = 100.0
+    priv selects: u64 = 0
+    priv opens: u64 = 0
+    priv last: u64 = 0
+}
+
+priv fn grid_test_browser(a: GridTestApp) -> rbcore.Browser {
+    let here = "/root"
+    let entries: Vec<rbcore.Entry> = []
+    for i in 0..a.names.len() {
+        entries.push(rbcore.Entry {
+            name: a.names[i].clone()
+            kind: a.kinds[i]
+        })
+    }
+    let loaded = if a.state == 1u8 { false } else { true }
+    let error = if a.state == 2u8 { "Permission denied" } else { "" }
+    let b = rbcore.Browser.new(here.clone(), rbcore.ListOptions {})
+    b.columns.insert(here.clone(), rbcore.Column {
+        path: here.clone()
+        entries: move entries
+        cursor: a.cursor
+        top: 0u64
+        loaded
+        error
+    })
+    for i in 0..a.marked.len() {
+        let _ = b.marked.insert_str_view(a.marked[i])
+    }
+    b.visual = a.visual
+    match a.folder {
+        .None => ()
+        .Some(folder) => {
+            let photos: Vec<rbcore.Entry> = []
+            for i in 0..folder.images.len() {
+                photos.push(rbcore.Entry { name: folder.images[i].clone(), kind: .File })
+            }
+            let path = std.path.join(here, folder.name.clone())
+            b.columns.insert(path.clone(), rbcore.Column {
+                path: path.clone()
+                entries: move photos
+                loaded: folder.loaded
+                error: ""
+            })
+        }
+    }
+    b
+}
+
+priv fn grid_test_draw(a: GridTestApp, mut v: ui.View<Msg>) {
+    grid(grid_test_browser(a), ImagePool.new(), a.tile, mut v)
+}
+
+priv fn grid_test_on(mut a: GridTestApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Select { index } => { a.selects += 1u64; a.last = index }
+        .Open { index } => { a.opens += 1u64; a.last = index }
+        _ => ()
+    }
+    cmds
+}
+
+priv fn grid_test_open(a: GridTestApp, w: f32, h: f32) -> ui.Scene<Msg> {
+    let sc = ui.Scene.open<Msg>(512u64, w, h)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = sc.step_with(a, mut sh, text, grid_test_draw)
+    sc
+}
+
+priv fn grid_test_text(d: ui.engine.Decl, node: u64) -> str {
+    let at = d.text_at[node].to_u64()
+    let len = d.text_len[node].to_u64()
+    std.bytes.to_str(d.bytes[at..(at + len)]) ?? ""
+}
+
+priv fn grid_test_has_text(d: ui.engine.Decl, needle: str) -> bool {
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text {
+            if grid_test_text(d, i).contains(needle) { return true }
+        }
+    }
+    false
+}
+
+priv fn grid_test_area(r: ui.Rect) -> f32 { r.w * r.h }
+
+priv fn grid_test_overlaps(a: ui.Rect, b: ui.Rect) -> bool {
+    let ow = std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x)
+    let oh = std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y)
+    ow > 0.0001 && oh > 0.0001
+}
+
+test "mosaic with no photos has no rectangles" {
+    assert mosaic(0u64, 200.0, 100.0).len() == 0u64
+}
+
+test "mosaic with one photo fills the tile" {
+    let rs = mosaic(1u64, 200.0, 100.0)
+    assert rs.len() == 1u64
+    assert rs[0].x == 0.0 && rs[0].y == 0.0
+    assert rs[0].w == 200.0 && rs[0].h == 100.0
+}
+
+test "mosaic of two to five photos tiles the whole area without overlap" {
+    for n in 2u64..6u64 {
+        let rs = mosaic(n, 200.0, 100.0)
+        assert rs.len() == n
+        let covered = 0.0
+        for i in 0..rs.len() {
+            covered += grid_test_area(rs[i])
+        }
+        assert (covered - 20000.0).abs() < 0.01
+        for i in 0..rs.len() {
+            for j in (i + 1u64)..rs.len() {
+                assert !grid_test_overlaps(rs[i], rs[j])
+            }
+        }
+    }
+}
+
+test "mosaic places at most five photos" {
+    assert mosaic(9u64, 200.0, 100.0).len() == 5u64
+}
+
+test "mosaic keeps every rectangle inside the tile" {
+    for n in 1u64..6u64 {
+        let rs = mosaic(n, 200.0, 100.0)
+        for i in 0..rs.len() {
+            assert rs[i].x >= 0.0 && rs[i].y >= 0.0
+            assert rs[i].x + rs[i].w <= 200.0
+            assert rs[i].y + rs[i].h <= 100.0
+        }
+    }
+}
+
+test "mosaic with tiny or zero sides never gives a negative size" {
+    assert mosaic(3u64, 0.0, 100.0).len() == 0u64
+    assert mosaic(3u64, 200.0, 0.0).len() == 0u64
+    assert mosaic(3u64, 0.0 - 5.0, 100.0).len() == 0u64
+    let tiny = mosaic(5u64, 0.001, 0.001)
+    assert tiny.len() == 5u64
+    for i in 0..tiny.len() {
+        assert tiny[i].w > 0.0 && tiny[i].h > 0.0
+    }
+}
+
+test "grid shows an unresolved image as a placeholder of the tile size" {
+    let a = GridTestApp { names: ["photo.png"], kinds: [.File] }
+    let sc = grid_test_open(a, 300.0, 200.0)
+    assert sc.slab.v.decl.images.len() == 0u64
+    assert sc.slab.v.decl.len() > 2u64
+}
+
+test "grid shows an icon for a file that is not an image" {
+    let a = GridTestApp { names: ["notes.txt"], kinds: [.File] }
+    let sc = grid_test_open(a, 300.0, 200.0)
+    assert sc.slab.v.decl.icons.len() >= 1u64
+    assert sc.slab.v.decl.images.len() == 0u64
+}
+
+test "grid fills a loaded folder tile from its column photos, not a folder icon" {
+    let folder = GridTestDir { name: "album", images: ["1.png", "2.png", "3.png", "4.png", "5.png"] }
+    let with_photos = GridTestApp { names: ["album"], kinds: [.Dir], folder: .Some(folder) }
+    let sc = grid_test_open(with_photos, 300.0, 200.0)
+    assert sc.slab.v.decl.icons.len() == 0u64
+    let pane_nodes = sc.slab.v.decl.len()
+    let folder_icon = GridTestApp { names: ["album"], kinds: [.Dir], folder: .Some(GridTestDir { name: "album", loaded: false }) }
+    let empty = grid_test_open(folder_icon, 300.0, 200.0)
+    assert empty.slab.v.decl.icons.len() >= 1u64
+    assert pane_nodes > empty.slab.v.decl.len() + 5u64
+}
+
+test "grid says loading, empty and failed folders out loud" {
+    let loading = grid_test_open(GridTestApp { names: [], kinds: [], state: 1u8 }, 300.0, 200.0)
+    assert grid_test_has_text(loading.slab.v.decl, "Loading")
+    let empty = grid_test_open(GridTestApp { names: [], kinds: [], state: 0u8 }, 300.0, 200.0)
+    assert grid_test_has_text(empty.slab.v.decl, "empty")
+    let failed = grid_test_open(GridTestApp { names: [], kinds: [], state: 2u8 }, 300.0, 200.0)
+    assert grid_test_has_text(failed.slab.v.decl, "Permission denied")
+}
+
+test "grid selects on a click and opens on a double click" {
+    let a = GridTestApp { names: ["a.png", "b.png"], kinds: [.File, .File] }
+    let sc = grid_test_open(a, 300.0, 200.0)
+    sc.input_with(mut a, ui.Input.Down { x: 10.0, y: 10.0 }, grid_test_draw, grid_test_on)
+    sc.input_with(mut a, ui.Input.Up { x: 10.0, y: 10.0 }, grid_test_draw, grid_test_on)
+    assert a.selects == 1u64 && a.last == 0u64
+    sc.input_with(mut a, ui.Input.Tick { now_ns: 100000000u64 }, grid_test_draw, grid_test_on)
+    sc.input_with(mut a, ui.Input.Down { x: 10.0, y: 10.0 }, grid_test_draw, grid_test_on)
+    sc.input_with(mut a, ui.Input.Up { x: 10.0, y: 10.0 }, grid_test_draw, grid_test_on)
+    assert a.opens == 1u64 && a.last == 0u64
+}
+
+test "grid draws only the visible rows of 100,000 entries" {
+    let names: Vec<str> = []
+    let kinds: Vec<rbcore.Kind> = []
+    for i in 0..100000u64 {
+        names.push("f${i}.txt")
+        kinds.push(.File)
+    }
+    let a = GridTestApp { names: names, kinds: kinds }
+    let sc = grid_test_open(a, 400.0, 300.0)
+    assert sc.slab.v.decl.len() < 600u64
+    assert sc.slab.v.decl.len() > 0u64
+}
+
+test "grid keeps at least one tile per row when the tile is wider than the window" {
+    let a = GridTestApp { names: ["a.txt", "b.txt", "c.txt"], kinds: [.File, .File, .File], tile: 500.0 }
+    let sc = grid_test_open(a, 120.0, 200.0)
+    assert sc.slab.v.decl.len() > 0u64
+    assert sc.slab.v.decl.images.len() == 0u64
+}

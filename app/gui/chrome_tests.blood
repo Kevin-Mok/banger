@@ -1,0 +1,273 @@
+/// Tests for the top and bottom bars. Browsers are built by hand, so no folder is read.
+namespace bangergui
+
+priv struct chrome_test_App {
+    here: str = "/root"
+    names: Vec<str> = []
+    sizes: Vec<u64> = []
+    kinds: Vec<bangercore.Kind> = []
+    marks: Vec<u64> = []
+    tabs: Vec<str> = []
+    view: bangercore.ViewMode = .Columns
+    can_back: bool = false
+    can_forward: bool = false
+    has_console: bool = false
+    console_text: str = ""
+    console_cursor: u64 = 0u64
+    message: str = ""
+    bad: bool = false
+    question: str = ""
+    progress: Option<bangercore.Progress> = .None
+    free: Option<u64> = .None
+    went: str = ""
+    ran: str = ""
+    got_view: Option<bangercore.ViewMode> = .None
+}
+
+priv fn chrome_test_browser(here: str, names: Vec<str>, sizes: Vec<u64>, kinds: Vec<bangercore.Kind>, marks: Vec<u64>, tab_paths: Vec<str>, view: bangercore.ViewMode) -> bangercore.Browser {
+    let b = bangercore.Browser.new(here.clone(), bangercore.ListOptions {})
+    let tabs: Vec<bangercore.Tab> = []
+    let listed: Vec<str> = if tab_paths.len() > 0u64 { tab_paths.clone() } else { [here.clone()] }
+    for t in listed { tabs.push(bangercore.Tab { path: t.clone() }) }
+    b.tabs = tabs
+    b.view = view
+    let es: Vec<bangercore.Entry> = []
+    for i in 0..names.len() {
+        let kind = if i < kinds.len() { kinds[i] } else { bangercore.Kind.File }
+        let size = if i < sizes.len() { sizes[i] } else { 0u64 }
+        es.push(bangercore.Entry { name: names[i].clone(), kind: kind, size: size })
+    }
+    b.columns.insert(here.clone(), bangercore.Column { path: here.clone(), entries: es, loaded: true })
+    for i in 0..marks.len() {
+        if marks[i] < names.len() {
+            let _ = b.marked.insert(std.path.join(here.clone(), names[marks[i]].clone()))
+        }
+    }
+    b
+}
+
+priv fn chrome_test_bars(has_console: bool, text: str, cursor: u64, can_back: bool, can_forward: bool, message: str, bad: bool, question: str, progress: Option<bangercore.Progress>, free: Option<u64>) -> Bars {
+    let console: Option<bangercore.Console> = if has_console { .Some(bangercore.Console { text: text.clone(), cursor: cursor }) } else { .None }
+    Bars {
+        can_back: can_back
+        can_forward: can_forward
+        console: console
+        message: message.clone()
+        bad: bad
+        question: question.clone()
+        progress: progress.clone()
+        free: free
+    }
+}
+
+priv fn chrome_test_draw(a: chrome_test_App, mut v: ui.View<Msg>) {
+    let top = chrome_test_browser(a.here.clone(), a.names.clone(), a.sizes.clone(), a.kinds.clone(), a.marks.clone(), a.tabs.clone(), a.view)
+    top_bar(top, chrome_test_bars(a.has_console, a.console_text.clone(), a.console_cursor, a.can_back, a.can_forward, a.message.clone(), a.bad, a.question.clone(), a.progress.clone(), a.free), mut v)
+    let bottom = chrome_test_browser(a.here.clone(), a.names.clone(), a.sizes.clone(), a.kinds.clone(), a.marks.clone(), a.tabs.clone(), a.view)
+    bottom_bar(bottom, chrome_test_bars(a.has_console, a.console_text.clone(), a.console_cursor, a.can_back, a.can_forward, a.message.clone(), a.bad, a.question.clone(), a.progress.clone(), a.free), mut v)
+}
+
+priv fn chrome_test_on(mut a: chrome_test_App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Go { path } => a.went = path
+        .Run { command } => a.ran = command
+        .View { mode } => a.got_view = .Some(mode)
+        _ => ()
+    }
+    cmds
+}
+
+priv fn chrome_test_open(a: chrome_test_App, w: f32, h: f32) -> ui.Scene<Msg> {
+    let sc = ui.Scene.open<Msg>(64u64, w, h)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = sc.step_with(a, mut sh, text, chrome_test_draw)
+    sc
+}
+
+priv fn chrome_test_text(d: ui.engine.Decl, node: u64) -> str {
+    let at = d.text_at[node].to_u64()
+    let len = d.text_len[node].to_u64()
+    std.bytes.to_str(d.bytes[at..(at + len)]) ?? ""
+}
+
+priv fn chrome_test_has_text(d: ui.engine.Decl, needle: str) -> bool {
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text || d.kind[i] is ui.engine.Kind.Button {
+            if chrome_test_text(d, i).contains(needle) { return true }
+        }
+    }
+    false
+}
+
+priv fn chrome_test_click(mut sc: ui.Scene<Msg>, mut a: chrome_test_App, id: ui.Id) {
+    sc.input_with(mut a, ui.Input.Activate { id: id }, chrome_test_draw, chrome_test_on)
+}
+
+test "path parts run from the root to the open folder" {
+    assert chrome_path_parts("/") == ["/"]
+    assert chrome_path_parts("/home/kevin/docs/") == ["/", "/home", "/home/kevin", "/home/kevin/docs"]
+    assert chrome_path_parts("home") == ["/", "/home"]
+}
+
+test "top bar shows back, forward and every path part, and hides tabs for one tab" {
+    let a = chrome_test_App { here: "/home/kevin/docs" }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert sc.rect_of(ui.key("top").child("back")).is_some()
+    assert sc.rect_of(ui.key("top").child("forward")).is_some()
+    let parts = chrome_path_parts("/home/kevin/docs")
+    for i in 0..parts.len() {
+        assert sc.rect_of(ui.key("top").child("path").child("p${i}")).is_some()
+    }
+    assert sc.rect_of(ui.key("top").child("tabs").child("tab0")).is_none()
+}
+
+test "back and forward send a history step only when they can go" {
+    let shut = chrome_test_App { can_back: false, can_forward: false }
+    let sc = chrome_test_open(shut, 1200.0, 600.0)
+    chrome_test_click(mut sc, mut shut, ui.key("top").child("back"))
+    assert shut.ran == ""
+    chrome_test_click(mut sc, mut shut, ui.key("top").child("forward"))
+    assert shut.ran == ""
+
+    let open = chrome_test_App { can_back: true, can_forward: true }
+    let sc2 = chrome_test_open(open, 1200.0, 600.0)
+    chrome_test_click(mut sc2, mut open, ui.key("top").child("back"))
+    assert open.ran == "history -1"
+    chrome_test_click(mut sc2, mut open, ui.key("top").child("forward"))
+    assert open.ran == "history 1"
+}
+
+test "each path part goes to the folder it names" {
+    let a = chrome_test_App { here: "/home/kevin/docs" }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    chrome_test_click(mut sc, mut a, ui.key("top").child("path").child("p1"))
+    assert a.went == "/home"
+    chrome_test_click(mut sc, mut a, ui.key("top").child("path").child("p2"))
+    assert a.went == "/home/kevin"
+    chrome_test_click(mut sc, mut a, ui.key("top").child("path").child("p0"))
+    assert a.went == "/"
+}
+
+test "a hostile folder name stays on one line and still goes to its real path" {
+    let name = "-a b\"c'%s\nb\t\u{1b}[31m"
+    let a = chrome_test_App { here: "/tmp/$name" }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert !chrome_test_has_text(sc.slab.v.decl, "\n")
+    assert !chrome_test_has_text(sc.slab.v.decl, "\u{1b}")
+    assert chrome_test_has_text(sc.slab.v.decl, "-a b\"c'%s")
+    chrome_test_click(mut sc, mut a, ui.key("top").child("path").child("p2"))
+    assert a.went == "/tmp/$name"
+}
+
+test "two or more tabs show, and clicking one sends tab_switch" {
+    let a = chrome_test_App { here: "/a", tabs: ["/a", "/b", "/c"] }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert sc.rect_of(ui.key("top").child("tabs").child("tab0")).is_some()
+    assert sc.rect_of(ui.key("top").child("tabs").child("tab2")).is_some()
+    chrome_test_click(mut sc, mut a, ui.key("top").child("tabs").child("tab1"))
+    assert a.ran == "tab_switch 2"
+}
+
+test "the columns, list and grid buttons send the view they name" {
+    let a = chrome_test_App { view: .Columns }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    chrome_test_click(mut sc, mut a, ui.key("top").child("views").child("view_list"))
+    assert a.got_view == .Some(bangercore.ViewMode.List)
+    chrome_test_click(mut sc, mut a, ui.key("top").child("views").child("view_grid"))
+    assert a.got_view == .Some(bangercore.ViewMode.Grid)
+    chrome_test_click(mut sc, mut a, ui.key("top").child("views").child("view_columns"))
+    assert a.got_view == .Some(bangercore.ViewMode.Columns)
+}
+
+test "a pending question wins over the console and the message" {
+    let a = chrome_test_App { question: "delete 2 files?", message: "ready", has_console: true, console_text: "load /x" }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert sc.rect_of(ui.key("bottom").child("question")).is_some()
+    assert sc.rect_of(ui.key("bottom").child("console")).is_none()
+    assert sc.rect_of(ui.key("bottom").child("message")).is_none()
+    assert chrome_test_has_text(sc.slab.v.decl, "delete 2 files?")
+    assert !chrome_test_has_text(sc.slab.v.decl, "load /x")
+}
+
+test "the console shows its text on both sides of the caret" {
+    let c = bangercore.Console { text: "ls /tmp", cursor: 3u64 }
+    let (before, after) = chrome_console_parts(c)
+    assert before == "ls "
+    assert after == "/tmp"
+
+    let a = chrome_test_App { has_console: true, console_text: "ls /tmp", console_cursor: 3u64 }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert sc.rect_of(ui.key("bottom").child("console").child("caret")).is_some()
+    assert chrome_test_has_text(sc.slab.v.decl, "ls ")
+    assert chrome_test_has_text(sc.slab.v.decl, "/tmp")
+}
+
+test "the console caret clamps to a real character boundary" {
+    let wide = bangercore.Console { text: "é", cursor: 1u64 }
+    let (before, after) = chrome_console_parts(wide)
+    assert before == ""
+    assert after == "é"
+
+    let past = bangercore.Console { text: "aé", cursor: 99u64 }
+    let (head, tail) = chrome_console_parts(past)
+    assert head == "aé"
+    assert tail == ""
+
+    let middle = bangercore.Console { text: "aé", cursor: 2u64 }
+    let (left, right) = chrome_console_parts(middle)
+    assert left == "a"
+    assert right == "é"
+}
+
+test "the bottom bar shows the message, progress, count, marked bytes and free space" {
+    let a = chrome_test_App {
+        names: ["a.bin", "b.bin", "c.bin"]
+        sizes: [131u64, 2048u64, 558u64]
+        kinds: [.File, .File, .File]
+        marks: [1u64]
+        message: "ready"
+        progress: .Some(bangercore.Progress { done: 3u64, total: 10u64, path: "/tmp/x" })
+        free: .Some(2048u64)
+    }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert chrome_test_has_text(sc.slab.v.decl, "ready")
+    assert chrome_test_has_text(sc.slab.v.decl, "3/10")
+    assert chrome_test_has_text(sc.slab.v.decl, "3 items")
+    assert chrome_test_has_text(sc.slab.v.decl, "Marked ${bangercore.human_size(2048u64)}")
+    assert chrome_test_has_text(sc.slab.v.decl, "Free ${bangercore.human_size(2048u64)}")
+}
+
+test "marked bytes count only files in the open folder" {
+    let b = chrome_test_browser(
+        "/root",
+        ["a.bin", "folder", "b.bin"],
+        [100u64, 999u64, 50u64],
+        [.File, .Dir, .File],
+        [0u64, 1u64, 2u64],
+        [],
+        .Columns,
+    )
+    let _ = b.marked.insert("/elsewhere/c.bin")
+    assert chrome_marked_bytes(b) == 150u64
+}
+
+test "an empty or single folder counts as items, not bytes" {
+    let empty = chrome_test_App { names: [] }
+    let sc = chrome_test_open(empty, 1200.0, 600.0)
+    assert chrome_test_has_text(sc.slab.v.decl, "0 items")
+    assert sc.rect_of(ui.key("bottom").child("free")).is_none()
+
+    let one = chrome_test_App { names: ["only"], kinds: [.File] }
+    let sc2 = chrome_test_open(one, 1200.0, 600.0)
+    assert chrome_test_has_text(sc2.slab.v.decl, "1 item")
+}
+
+test "a bad message loses control and bidi characters" {
+    let a = chrome_test_App { message: "bad\n\u{202e}x\u{1b}[31m", bad: true }
+    let sc = chrome_test_open(a, 1200.0, 600.0)
+    assert chrome_test_has_text(sc.slab.v.decl, "bad x[31m")
+    assert !chrome_test_has_text(sc.slab.v.decl, "\n")
+    assert !chrome_test_has_text(sc.slab.v.decl, "\u{1b}")
+    assert !chrome_test_has_text(sc.slab.v.decl, "\u{202e}")
+}

@@ -1,0 +1,227 @@
+/// The window's top and bottom bars.
+namespace bangergui
+
+/// Everything the bars show beyond the browser itself.
+pub struct Bars {
+    can_back: bool = false
+    can_forward: bool = false
+    console: Option<bangercore.Console> = .None
+    hints: Vec<(str, str)> = []
+    message: str = ""
+    bad: bool = false
+    question: str = ""
+    progress: Option<bangercore.Progress> = .None
+    free: Option<u64> = .None
+}
+
+/// Bar surface, with a little horizontal padding so the text never touches the edge.
+fn chrome_bar_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(SURFACE, 1.0))
+        pad: ui.Insets.xy(GAP * 0.5, 0.0)
+    })
+}
+
+fn chrome_text_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)) })
+}
+
+fn chrome_muted_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)) })
+}
+
+fn chrome_accent_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(ACCENT, 1.0)) })
+}
+
+fn chrome_bad_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xff6b6b, 1.0)) })
+}
+
+/// Back and forward: a button that runs the history command, or muted text when it cannot go.
+fn chrome_nav_button<Msg>(enabled: bool, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    if enabled {
+        v.button_styled(key, label, chrome_text_style(mut v), move msg)
+    } else {
+        v.text_box(key, label, .Hug, .Hug, chrome_muted_style(mut v))
+    }
+}
+
+fn chrome_view_button<Msg>(current: bangercore.ViewMode, mode: bangercore.ViewMode, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let style = if current == mode { chrome_accent_style(mut v) } else { chrome_muted_style(mut v) }
+    v.button_styled(key, label, style, move msg)
+}
+
+/// What the top bar shows: back, forward, the path as crumbs, tabs, then the view buttons.
+pub fn top_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>) {
+    let bar = chrome_bar_style(mut v)
+    v.row("top", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: TOP_BAR_H }
+        gap: GAP * 0.5
+        align: .Center
+        style: bar
+    }) { mut v =>
+        chrome_nav_button(s.can_back, "back", "Back", Msg.Run { command: "history -1" }, mut v)
+        chrome_nav_button(s.can_forward, "forward", "Forward", Msg.Run { command: "history 1" }, mut v)
+
+        let parts = chrome_path_parts(b.here())
+        v.row("path", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+            for i in 0..parts.len() {
+                let last = i + 1u64 == parts.len()
+                let label = chrome_clean(chrome_part_label(parts[i].clone(), last))
+                let style = if last { chrome_text_style(mut v) } else { chrome_muted_style(mut v) }
+                v.text_box("p${i}", label, .Hug, .Hug, style)
+                v.on_click(.Go { path: parts[i].clone() })
+            }
+        }
+
+        if b.tabs.len() >= 2u64 {
+            v.row("tabs", ui.Box { h: .Hug, gap: GAP * 0.5, align: .Center }) { mut v =>
+                for i in 0..b.tabs.len() {
+                    let style = if i == b.tab { chrome_accent_style(mut v) } else { chrome_muted_style(mut v) }
+                    let label = chrome_tab_label(b.tabs[i].path.clone(), i)
+                    v.button_styled("tab${i}", label, style, .Run { command: "tab_switch ${i + 1u64}" })
+                }
+            }
+        }
+
+        v.row("views", ui.Box { h: .Hug, gap: GAP * 0.5, align: .Center }) { mut v =>
+            chrome_view_button(b.view, .Columns, "view_columns", "Columns", Msg.View { mode: bangercore.ViewMode.Columns }, mut v)
+            chrome_view_button(b.view, .List, "view_list", "List", Msg.View { mode: bangercore.ViewMode.List }, mut v)
+            chrome_view_button(b.view, .Grid, "view_grid", "Grid", Msg.View { mode: bangercore.ViewMode.Grid }, mut v)
+        }
+    }
+}
+
+/// What the bottom bar shows: the question, else the console, else the status and counts.
+pub fn bottom_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>) {
+    let bar = chrome_bar_style(mut v)
+    v.row("bottom", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: STATUS_BAR_H }
+        gap: GAP * 0.5
+        align: .Center
+        style: bar
+    }) { mut v =>
+        if !s.question.is_empty() {
+            v.text_box("question", chrome_clean(s.question), .Fill, .Hug, chrome_bad_style(mut v))
+        } else {
+            match s.console {
+                .Some(c) => {
+                    v.row("console", ui.Box { h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                        v.text_box("prompt", ":", .Hug, .Hug, chrome_accent_style(mut v))
+                        let (before, after) = chrome_console_parts(c)
+                        v.text_box("before", chrome_clean(before), .Hug, .Hug, chrome_text_style(mut v))
+                        v.text_box("caret", "|", .Hug, .Hug, chrome_accent_style(mut v))
+                        v.text_box("after", chrome_clean(after), .Hug, .Hug, chrome_text_style(mut v))
+                    }
+                }
+                .None => {
+                    if !s.message.is_empty() {
+                        let style = if s.bad { chrome_bad_style(mut v) } else { chrome_text_style(mut v) }
+                        v.text_box("message", chrome_clean(s.message), .Hug, .Hug, style)
+                    }
+                    match s.progress {
+                        .Some(p) => v.text_box("progress", chrome_progress_text(p), .Hug, .Hug, chrome_muted_style(mut v))
+                        .None => {}
+                    }
+                    v.spacer("space", .Fill, .Hug)
+                    v.text_box("count", chrome_count_text(chrome_item_count(b)), .Hug, .Hug, chrome_muted_style(mut v))
+                    v.text_box("marked", chrome_marked_text(chrome_marked_bytes(b)), .Hug, .Hug, chrome_muted_style(mut v))
+                    match s.free {
+                        .Some(bytes) => v.text_box("free", chrome_free_text(bytes), .Hug, .Hug, chrome_muted_style(mut v))
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The root and each folder down to `path`, one part per clickable crumb.
+fn chrome_path_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = ["/"]
+    let acc = "/"
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        if acc == "/" { acc = "/$part" } else { acc = "$acc/$part" }
+        out.push(acc.clone())
+    }
+    out
+}
+
+/// How one crumb reads: `path` itself when it is the last, otherwise with a trailing slash.
+fn chrome_part_label(part: str, last: bool) -> str {
+    if last { part.clone() } else if part == "/" { "/" } else { "$part/" }
+}
+
+/// The last name of a path, or `/` for the root.
+fn chrome_basename(path: str) -> str {
+    let name = ""
+    for part in path.split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    if name.is_empty() { "/" } else { name }
+}
+
+fn chrome_tab_label(path: str, i: u64) -> str {
+    "${i + 1u64} ${chrome_basename(path)}"
+}
+
+/// Text from disk or a tool, on one line, with control and bidi characters removed.
+fn chrome_clean(s: str) -> str {
+    inspector_clean(ui.field_single_line(s))
+}
+
+/// Console text before and after the caret, clamped to a character boundary.
+fn chrome_console_parts(c: bangercore.Console) -> (str, str) {
+    let n = c.text.len()
+    let at = if c.cursor > n { n } else { c.cursor }
+    let boundary = at
+    while boundary > 0u64 && !c.text.is_char_boundary(boundary) { boundary = boundary - 1u64 }
+    (c.text[0..boundary].clone(), c.text[boundary..n].clone())
+}
+
+/// Rows in the open folder.
+fn chrome_item_count(b: bangercore.Browser) -> u64 {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => c.entries.len()
+        .None => 0u64
+    }
+}
+
+/// Bytes of the marked files in the open folder; folder item counts are not bytes.
+fn chrome_marked_bytes(b: bangercore.Browser) -> u64 {
+    let here = b.here()
+    let total = 0u64
+    match b.columns.get_view(here.clone()) {
+        .Some(c) => {
+            for i in 0..c.entries.len() {
+                if b.is_marked(i) {
+                    let e = c.entries[i].clone()
+                    if !e.is_dir() { total += e.size }
+                }
+            }
+        }
+        .None => {}
+    }
+    total
+}
+
+fn chrome_count_text(n: u64) -> str {
+    if n == 1u64 { "1 item" } else { "${n} items" }
+}
+
+fn chrome_marked_text(bytes: u64) -> str {
+    "Marked ${bangercore.human_size(bytes)}"
+}
+
+fn chrome_free_text(bytes: u64) -> str {
+    "Free ${bangercore.human_size(bytes)}"
+}
+
+fn chrome_progress_text(p: bangercore.Progress) -> str {
+    let path = chrome_clean(p.path.clone())
+    if path.is_empty() { "${p.done}/${p.total}" } else { "${p.done}/${p.total} ${path}" }
+}

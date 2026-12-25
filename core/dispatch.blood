@@ -1,5 +1,1023 @@
 /// Runs ranger commands. Changes `Browser` and returns effects; never touches the disk.
 namespace bangercore
 
+// Argument and path helpers. All of core/ is one namespace, so every private name is `dispatch_`.
+
+priv fn dispatch_word_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) != 32u8 && s.byte(i) != 9u8 && s.byte(i) != 10u8 {
+        i += 1u64
+    }
+    i
+}
+
+priv fn dispatch_skip_spaces(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i += 1u64
+    }
+    i
+}
+
+/// First word and the trimmed rest, split at one space.
+priv fn dispatch_split_word(s: str) -> (str, str) {
+    let text = s.trim()
+    let end = dispatch_word_end(text, 0u64)
+    (text[0u64..end].clone(), text[end..text.len()].trim().clone())
+}
+
+priv fn dispatch_parse_i64(v: str) -> Option<i64> {
+    let r: Option<i64> = try std.num.parse_i64(v)
+    r
+}
+
+priv fn dispatch_parse_u64(v: str) -> Option<u64> {
+    let r: Option<u64> = try std.num.parse_u64(v)
+    r
+}
+
+priv fn dispatch_parse_f64(v: str) -> Option<f64> {
+    let r: Option<f64> = try std.num.parse_f64(v)
+    r
+}
+
+/// The value of one `key=value` argument among space-separated words.
+priv fn dispatch_arg(rest: str, key: str) -> Option<str> {
+    let prefix = "$key="
+    for t in rest.split(" ") {
+        if t.starts_with(prefix) {
+            return .Some(t[prefix.len()..t.len()].clone())
+        }
+    }
+    .None
+}
+
+priv fn dispatch_int_arg(rest: str, key: str) -> Option<i64> {
+    match dispatch_arg(rest, key) {
+        .Some(v) => dispatch_parse_i64(v),
+        .None => .None,
+    }
+}
+
+priv fn dispatch_float_arg(rest: str, key: str) -> Option<f64> {
+    match dispatch_arg(rest, key) {
+        .Some(v) => dispatch_parse_f64(v),
+        .None => .None,
+    }
+}
+
+priv fn dispatch_bool_text(v: str) -> bool {
+    v == "true" || v == "True" || v == "1"
+}
+
+priv fn dispatch_bool_arg(rest: str, key: str, default: bool) -> bool {
+    match dispatch_arg(rest, key) {
+        .Some(v) => dispatch_bool_text(v),
+        .None => default,
+    }
+}
+
+/// A leading bare number, such as `move_parent -1`.
+priv fn dispatch_first_int(rest: str) -> Option<i64> {
+    let parts = rest.trim().split(" ")
+    if parts.len() == 0u64 {
+        return .None
+    }
+    dispatch_parse_i64(parts[0u64].clone())
+}
+
+priv fn dispatch_leaf(p: str) -> str {
+    let parts = p.split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+/// A relative path is joined to `base`.
+priv fn dispatch_abs(base: str, arg: str) -> str {
+    if arg.starts_with("/") {
+        arg.clone()
+    } else {
+        std.path.join(base, arg)
+    }
+}
+
+/// The bare name of a file in `dir`, so a file from another folder keeps its full path.
+priv fn dispatch_local_name(p: str, dir: str) -> str {
+    let prefix = if dir == "/" { "/" } else { "$dir/" }
+    if p.starts_with(prefix) && !p[prefix.len()..p.len()].contains("/") {
+        p[prefix.len()..p.len()].clone()
+    } else {
+        p.clone()
+    }
+}
+
+/// Single-quotes a path for `sh`, and keeps a leading `-` out of option position.
+priv fn dispatch_quote(p: str) -> str {
+    let path = if p.starts_with("-") { "./$p".clone() } else { p.clone() }
+    "'${path.replace("'", r#"'\''"#)}'"
+}
+
+priv fn dispatch_redraw() -> Vec<Effect> {
+    [Effect.Redraw]
+}
+
+priv fn dispatch_bad(text: str) -> Vec<Effect> {
+    [Effect.Notify { text: text.clone(), bad: true }]
+}
+
+/// The open folder is loaded, or the effect the app needs to load it.
+priv fn dispatch_load_for(b: Browser) -> Vec<Effect> {
+    let here = b.here()
+    if b.columns.contains(here.clone()) {
+        [Effect.Redraw]
+    } else {
+        [Effect.Load { path: here }]
+    }
+}
+
+priv fn dispatch_load_path(b: Browser, path: str) -> Vec<Effect> {
+    if b.columns.contains(path.clone()) {
+        [Effect.Redraw]
+    } else {
+        [Effect.Load { path: path.clone() }]
+    }
+}
+
+priv fn dispatch_here_len(b: Browser) -> u64 {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => c.entries.len(),
+        .None => 0u64,
+    }
+}
+
+priv fn dispatch_cursor(b: Browser) -> u64 {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => c.cursor,
+        .None => 0u64,
+    }
+}
+
+priv fn dispatch_entry(b: Browser, row: u64) -> Option<Entry> {
+    match b.columns.get_view(b.here()) {
+        .Some(c) => {
+            if row < c.entries.len() { .Some(c.entries[row].clone()) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+priv fn dispatch_path_at(b: Browser, row: u64) -> Option<str> {
+    match dispatch_entry(b, row) {
+        .Some(e) => .Some(std.path.join(b.here(), e.name)),
+        .None => .None,
+    }
+}
+
+priv fn dispatch_entry_paths(b: Browser) -> Vec<str> {
+    let out = Vec.new()
+    match b.columns.get_view(b.here()) {
+        .Some(c) => {
+            let here = b.here()
+            for e in c.entries { out.push(std.path.join(here, e.name)) }
+        }
+        .None => {}
+    }
+    out
+}
+
+priv fn dispatch_entry_for_path(b: Browser, path: str) -> Option<Entry> {
+    let name = dispatch_leaf(path)
+    for i in 0..dispatch_here_len(b) {
+        match dispatch_entry(b, i) {
+            .Some(e) => if e.name == name { return .Some(e) },
+            .None => {}
+        }
+    }
+    .None
+}
+
+priv fn dispatch_expand_plain(text: str, m: Macros) -> Option<str> {
+    let r: Option<str> = try expand_macros(text, m, false)
+    r
+}
+
+priv fn dispatch_expand_quoted(text: str, m: Macros) -> Option<str> {
+    let r: Option<str> = try expand_macros(text, m, true)
+    r
+}
+
+// Console text: macros are expanded now, and a `%` inside a file name becomes `%%`,
+// so a later expansion of the console line still shows that `%` unchanged.
+
+priv fn dispatch_macro_name(line: str, at: u64) -> str {
+    if at + 1u64 >= line.len() {
+        return ""
+    }
+    for name in ["confdir", "rangerdir", "space", "any", "f", "d", "s", "p", "c", "t", "%"] {
+        if line.matches_at(at + 1u64, name) {
+            return name.clone()
+        }
+    }
+    ""
+}
+
+priv fn dispatch_macro_value(name: str, m: Macros) -> Option<str> {
+    if name == "" || name == "%" { return .Some("%") }
+    if name == "f" { return .Some(dispatch_local_name(m.file, m.dir)) }
+    if name == "d" { return .Some(m.dir.clone()) }
+    if name == "s" || name == "p" {
+        if m.selection.is_empty() { return .None }
+        let parts: Vec<str> = []
+        for p in m.selection {
+            if name == "p" {
+                parts.push(p.clone())
+            } else {
+                parts.push(dispatch_local_name(p, m.dir))
+            }
+        }
+        return .Some(std.text.join(parts, " "))
+    }
+    if name == "c" { return .Some(std.text.join(m.buffer, " ")) }
+    if name == "t" { return .Some(std.text.join(m.tagged, " ")) }
+    if name == "confdir" || name == "rangerdir" { return .Some(m.confdir.clone()) }
+    if name == "space" { return .Some(" ") }
+    .Some(m.any.clone())
+}
+
+priv fn dispatch_console_expand(text: str, m: Macros) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) != 37u8 {
+            out.push_byte(text.byte(i))
+            i += 1u64
+        } else {
+            let name = dispatch_macro_name(text, i)
+            let value = dispatch_macro_value(name, m)?
+            if name == "%" {
+                out.push_str(value)
+            } else {
+                out.push_str(value.replace("%", "%%"))
+            }
+            i += name.len() + 1u64
+        }
+    }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+// Sorting and view names for `set`.
+
+priv fn dispatch_sort_of(v: str) -> Option<SortKey> {
+    if v == "natural" { return .Some(SortKey.Natural) }
+    if v == "basename" { return .Some(SortKey.Basename) }
+    if v == "size" { return .Some(SortKey.Size) }
+    if v == "mtime" { return .Some(SortKey.Mtime) }
+    if v == "ctime" { return .Some(SortKey.Ctime) }
+    if v == "atime" { return .Some(SortKey.Atime) }
+    if v == "type" { return .Some(SortKey.Type) }
+    if v == "extension" { return .Some(SortKey.Extension) }
+    if v == "random" { return .Some(SortKey.Random) }
+    .None
+}
+
+priv fn dispatch_sort_name(k: SortKey) -> str {
+    match k {
+        .Natural => "natural",
+        .Basename => "basename",
+        .Size => "size",
+        .Mtime => "mtime",
+        .Ctime => "ctime",
+        .Atime => "atime",
+        .Type => "type",
+        .Extension => "extension",
+        .Random => "random",
+    }
+}
+
+priv fn dispatch_view_of(v: str) -> Option<ViewMode> {
+    if v == "columns" || v == "miller" || v == "multipane" { return .Some(ViewMode.Columns) }
+    if v == "list" { return .Some(ViewMode.List) }
+    if v == "grid" { return .Some(ViewMode.Grid) }
+    .None
+}
+
+priv fn dispatch_view_name(v: ViewMode) -> str {
+    match v {
+        .Columns => "columns",
+        .List => "list",
+        .Grid => "grid",
+    }
+}
+
+priv fn dispatch_next_view(v: ViewMode) -> ViewMode {
+    match v {
+        .Columns => ViewMode.List,
+        .List => ViewMode.Grid,
+        .Grid => ViewMode.Columns,
+    }
+}
+
+/// The new boolean for `set name` / `set name!`.
+priv fn dispatch_bool_value(current: bool, value: str, toggled: bool) -> bool {
+    if toggled { return !current }
+    if value.is_empty() { return current }
+    dispatch_bool_text(value)
+}
+
+/// Updates the settings that live on `Browser`, and returns the reported value.
+priv fn dispatch_apply_setting(mut b: Browser, name: str, value: str, toggled: bool) -> str {
+    if name == "sort" {
+        if toggled {
+            let next = dispatch_sort_of(value) ?? b.options.sort
+            b.options.sort = next
+            return dispatch_sort_name(next)
+        }
+        match dispatch_sort_of(value) {
+            .Some(k) => { b.options.sort = k; return dispatch_sort_name(k) }
+            .None => return value.clone(),
+        }
+    }
+    if name == "reverse" {
+        let nv = dispatch_bool_value(b.options.reverse, value, toggled)
+        b.options.reverse = nv
+        return if nv { "true" } else { "false" }
+    }
+    if name == "dirs_first" {
+        let nv = dispatch_bool_value(b.options.dirs_first, value, toggled)
+        b.options.dirs_first = nv
+        return if nv { "true" } else { "false" }
+    }
+    if name == "ignore_case" {
+        let nv = dispatch_bool_value(b.options.ignore_case, value, toggled)
+        b.options.ignore_case = nv
+        return if nv { "true" } else { "false" }
+    }
+    if name == "show_hidden" {
+        let nv = dispatch_bool_value(b.options.show_hidden, value, toggled)
+        b.options.show_hidden = nv
+        return if nv { "true" } else { "false" }
+    }
+    if name == "hidden_filter" || name == "hidden_re" {
+        b.options.hidden_re = value.clone()
+        return value.clone()
+    }
+    if name == "filter" {
+        b.options.filter = value.clone()
+        return value.clone()
+    }
+    if name == "viewmode" {
+        if toggled {
+            let next = dispatch_next_view(b.view)
+            b.view = next
+            return dispatch_view_name(next)
+        }
+        match dispatch_view_of(value) {
+            .Some(v) => { b.view = v; return dispatch_view_name(v) }
+            .None => return value.clone(),
+        }
+    }
+    if name == "linemode" || name == "default_linemode" {
+        b.linemode = value.clone()
+        return value.clone()
+    }
+    value.clone()
+}
+
+// Commands.
+
+priv fn dispatch_move(mut b: Browser, c: Command, page: u64) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    let mult: f64 = (c.count ?? 1u64).to_f64()
+    if dispatch_arg(rest, "to") is .Some(v) {
+        let index = match c.count {
+            .Some(n) => n.to_i64(),
+            .None => dispatch_parse_i64(v) ?? 0i64,
+        }
+        b.move_to(index)
+        return dispatch_redraw()
+    }
+    let pages = dispatch_bool_arg(rest, "pages", false)
+    let page_f: f64 = page.to_f64()
+    let height: f64 = if pages { page_f } else { 1.0 }
+    if dispatch_float_arg(rest, "down") is .Some(v) {
+        let rows = (v * mult * height).to_i64()
+        b.move_by(rows, page)
+        return dispatch_redraw()
+    }
+    if dispatch_float_arg(rest, "up") is .Some(v) {
+        let rows = (0.0 - v * mult * height).to_i64()
+        b.move_by(rows, page)
+        return dispatch_redraw()
+    }
+    if dispatch_float_arg(rest, "left") is .Some(v) {
+        let n = (v * mult).to_i64()
+        let steps = if n < 0i64 { 0u64 } else { n.to_u64() }
+        for _k in 0..steps { b.leave() }
+        return dispatch_load_for(b)
+    }
+    if dispatch_float_arg(rest, "right").is_some() {
+        match b.enter() {
+            .Some(_p) => return dispatch_load_for(b),
+            .None => {
+                let sel = b.selection()
+                if sel.len() == 0u64 { return dispatch_bad("No file selected") }
+                return [Effect.Open { paths: sel, app: "" }]
+            }
+        }
+    }
+    dispatch_redraw()
+}
+
+priv fn dispatch_move_parent(mut b: Browser, c: Command) -> Vec<Effect> {
+    let delta = match dispatch_first_int(c.rest) {
+        .Some(v) => v,
+        .None => match c.count {
+            .Some(n) => n.to_i64(),
+            .None => 0i64,
+        },
+    }
+    b.parent_step(delta)
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_cd(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let arg = c.rest.trim()
+    if arg.is_empty() { return [Effect.Console { text: "cd ", cursor: .None }] }
+    let expanded: Option<str> = dispatch_expand_plain(arg, m)
+    let path = match expanded {
+        .Some(p) => if p.is_empty() { arg.clone() } else { p },
+        .None => return dispatch_bad("Macro failed: nothing selected"),
+    }
+    let target = dispatch_abs(b.here(), path)
+    b.go(target)
+    dispatch_load_path(b, target)
+}
+
+priv fn dispatch_history_go(mut b: Browser, c: Command) -> Vec<Effect> {
+    let delta = match dispatch_first_int(c.rest) {
+        .Some(v) => v,
+        .None => match c.count {
+            .Some(n) => n.to_i64(),
+            .None => 0i64,
+        },
+    }
+    b.history(delta)
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_jump_non(mut b: Browser) -> Vec<Effect> {
+    let n = dispatch_here_len(b)
+    if n == 0u64 { return dispatch_redraw() }
+    let cur = dispatch_cursor(b)
+    let want_dir = match dispatch_entry(b, cur) {
+        .Some(e) => e.is_dir(),
+        .None => false,
+    }
+    for k in 1u64..n + 1u64 {
+        let i = (cur + k) % n
+        match dispatch_entry(b, i) {
+            .Some(e) => {
+                if e.is_dir() != want_dir {
+                    b.move_to(i.to_i64())
+                    return dispatch_redraw()
+                }
+            }
+            .None => {}
+        }
+    }
+    dispatch_redraw()
+}
+
+priv fn dispatch_tab_new(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let arg = c.rest.trim()
+    let path = if arg.is_empty() {
+        b.here()
+    } else {
+        match dispatch_expand_plain(arg, m) {
+            .Some(p) => dispatch_abs(b.here(), if p.is_empty() { arg.clone() } else { p }),
+            .None => return dispatch_bad("Macro failed: nothing selected"),
+        }
+    }
+    b.tab_open(path)
+    dispatch_load_path(b, path)
+}
+
+priv fn dispatch_tab_close(mut b: Browser) -> Vec<Effect> {
+    b.tab_close()
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_tab_move(mut b: Browser, c: Command) -> Vec<Effect> {
+    let n = b.tabs.len()
+    if n <= 1u64 { return dispatch_redraw() }
+    let delta = match dispatch_first_int(c.rest) {
+        .Some(v) => v,
+        .None => match c.count {
+            .Some(k) => k.to_i64(),
+            .None => 0i64,
+        },
+    }
+    let from = b.tab
+    let want = from.to_i64() + delta
+    let last = (n - 1u64).to_i64()
+    let at = if want < 0i64 { 0u64 } else if want > last { last.to_u64() } else { want.to_u64() }
+    if at == from { return dispatch_redraw() }
+    match b.tabs.try_remove(from) {
+        .Some(t) => {
+            let moved = try { b.tabs.insert(at, move t)?; true } catch { std.NotFound { .. } => false }
+            if moved { b.tab = at }
+        }
+        .None => {}
+    }
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_tab_restore(mut b: Browser) -> Vec<Effect> {
+    b.tab_restore()
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_tab_step(mut b: Browser, c: Command) -> Vec<Effect> {
+    let delta = match dispatch_first_int(c.rest) {
+        .Some(v) => v,
+        .None => match c.count {
+            .Some(n) => n.to_i64(),
+            .None => 1i64,
+        },
+    }
+    b.tab_step(delta)
+    dispatch_load_for(b)
+}
+
+priv fn dispatch_mark_files(mut b: Browser, c: Command, page: u64) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    let all = dispatch_bool_arg(rest, "all", false)
+    let toggle = dispatch_bool_arg(rest, "toggle", false)
+    let val = dispatch_bool_arg(rest, "val", true)
+    if all {
+        for p in dispatch_entry_paths(b) {
+            if toggle {
+                if b.marked.contains(p.clone()) {
+                    let _ = b.marked.remove(p)
+                } else {
+                    let _ = b.marked.insert(p.clone())
+                }
+            } else if val {
+                let _ = b.marked.insert(p.clone())
+            } else {
+                let _ = b.marked.remove(p)
+            }
+        }
+        return dispatch_redraw()
+    }
+    match dispatch_path_at(b, dispatch_cursor(b)) {
+        .Some(p) => {
+            if toggle {
+                if b.marked.contains(p.clone()) {
+                    let _ = b.marked.remove(p)
+                } else {
+                    let _ = b.marked.insert(p.clone())
+                }
+            } else if val {
+                let _ = b.marked.insert(p.clone())
+            } else {
+                let _ = b.marked.remove(p)
+            }
+            if toggle { b.move_by(1i64, page) }
+        }
+        .None => {}
+    }
+    dispatch_redraw()
+}
+
+priv fn dispatch_toggle_visual(mut b: Browser, c: Command) -> Vec<Effect> {
+    let reverse = dispatch_bool_arg(c.rest.trim(), "reverse", false)
+    b.visual(reverse)
+    dispatch_redraw()
+}
+
+priv fn dispatch_change_mode(mut b: Browser, c: Command) -> Vec<Effect> {
+    let mode = c.rest.trim()
+    if mode == "visual" {
+        if b.visual.is_none() { b.visual(false) }
+        return dispatch_redraw()
+    }
+    if mode == "normal" {
+        if b.visual.is_some() { b.visual(false) }
+        return dispatch_redraw()
+    }
+    dispatch_bad("Unknown mode: $mode")
+}
+
+priv fn dispatch_tag_toggle(mut b: Browser, c: Command) -> Vec<Effect> {
+    let tag = dispatch_arg(c.rest.trim(), "tag") ?? "1"
+    for p in b.selection() {
+        if b.tagged.contains(p.clone()) {
+            let _ = b.tagged.remove(p)
+        } else {
+            let _ = b.tagged.insert(p.clone(), tag.clone())
+        }
+    }
+    [Effect.App { command: c.clone() }]
+}
+
+priv fn dispatch_tag_remove(mut b: Browser, c: Command) -> Vec<Effect> {
+    for p in b.selection() { let _ = b.tagged.remove(p) }
+    [Effect.App { command: c.clone() }]
+}
+
+priv fn dispatch_remove_buffer(mut b: Browser, p: str) {
+    let k = b.buffer.len()
+    while k > 0u64 {
+        k -= 1u64
+        if b.buffer[k] == p { let _ = b.buffer.try_remove(k) }
+    }
+}
+
+priv fn dispatch_copy(mut b: Browser, c: Command, cut: bool) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    let mode = dispatch_arg(rest, "mode") ?? ""
+    let sel = b.selection()
+    if mode == "add" {
+        for p in sel {
+            if !b.buffer.contains(p.clone()) { b.buffer.push(p.clone()) }
+        }
+    } else if mode == "remove" {
+        for p in sel { dispatch_remove_buffer(mut b, p) }
+    } else if mode == "toggle" {
+        for p in sel {
+            if b.buffer.contains(p.clone()) {
+                dispatch_remove_buffer(mut b, p)
+            } else {
+                b.buffer.push(p.clone())
+            }
+        }
+    } else {
+        b.buffer = sel
+    }
+    b.cut = cut
+    dispatch_redraw()
+}
+
+priv fn dispatch_uncut(mut b: Browser) -> Vec<Effect> {
+    b.cut = false
+    dispatch_redraw()
+}
+
+priv fn dispatch_paste(mut b: Browser, c: Command, kind: u8) -> Vec<Effect> {
+    if b.buffer.is_empty() { return dispatch_bad("Nothing to paste") }
+    let sources = b.buffer.clone()
+    if kind == 0u8 {
+        let rest = c.rest.trim()
+        let overwrite = dispatch_bool_arg(rest, "overwrite", false)
+        let append = dispatch_bool_arg(rest, "append", false)
+        let cut = b.cut
+        let op = Op.Paste { sources: sources, into: b.here(), cut: cut, overwrite: overwrite, append: append }
+        if cut {
+            b.buffer = []
+            b.cut = false
+        }
+        return [Effect.Run { op: op }]
+    }
+    let hard = kind == 2u8 || kind == 3u8
+    let relative = kind == 3u8
+    [Effect.Run { op: Op.Link { sources: sources, into: b.here(), hard: hard, relative: relative } }]
+}
+
+priv fn dispatch_delete(mut b: Browser, c: Command, forced: bool) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() == 0u64 { return dispatch_bad("Nothing to delete") }
+    let confirmed = dispatch_bool_arg(c.rest.trim(), "confirm", false)
+    if !confirmed {
+        let risky = sel.len() > 1u64 || forced
+        if sel.len() == 1u64 && !risky {
+            match dispatch_entry_for_path(b, sel[0u64].clone()) {
+                .Some(e) => if e.is_dir() && e.size > 0u64 { risky = true },
+                .None => {}
+            }
+        }
+        if risky {
+            let text = if forced { "delete!" } else { "delete" }
+            return [Effect.Console { text: text, cursor: .None }]
+        }
+    }
+    if forced {
+        [Effect.Run { op: Op.DeleteForever { paths: sel } }]
+    } else {
+        [Effect.Run { op: Op.Trash { paths: sel } }]
+    }
+}
+
+priv fn dispatch_rename(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    if rest.is_empty() { return [Effect.Console { text: "rename ", cursor: .None }] }
+    let sel = b.selection()
+    if sel.len() != 1u64 { return dispatch_bad("Rename needs exactly one file") }
+    let expanded = match dispatch_expand_plain(rest, m) {
+        .Some(v) => if v.is_empty() { rest.clone() } else { v },
+        .None => return dispatch_bad("Macro failed: nothing selected"),
+    }
+    let target = dispatch_abs(b.here(), expanded)
+    [Effect.Run { op: Op.Rename { from: sel[0u64].clone(), to: target } }]
+}
+
+priv fn dispatch_rename_append(b: Browser) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() != 1u64 { return dispatch_bad("Rename needs exactly one file") }
+    let name = dispatch_leaf(sel[0u64].clone())
+    let text = "rename $name"
+    let dot: Option<u64> = try name.rfind(".")
+    let at = match dot {
+        .Some(d) => if d > 0u64 { d } else { name.len() },
+        .None => name.len(),
+    }
+    [Effect.Console { text: text, cursor: .Some(7u64 + at) }]
+}
+
+priv fn dispatch_bulkrename(mut b: Browser) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() == 0u64 { return dispatch_bad("Nothing to rename") }
+    [Effect.BulkRename { paths: sel }]
+}
+
+priv fn dispatch_bulkrename_or_rename(b: Browser) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() > 1u64 { return [Effect.BulkRename { paths: sel }] }
+    if sel.len() == 1u64 {
+        return [Effect.Console { text: "rename ${dispatch_leaf(sel[0u64].clone())}", cursor: .None }]
+    }
+    dispatch_bad("Nothing to rename")
+}
+
+priv fn dispatch_mkdir(mut b: Browser, c: Command) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    if rest.is_empty() { return [Effect.Console { text: "mkdir ", cursor: .None }] }
+    [Effect.Run { op: Op.MakeDir { path: dispatch_abs(b.here(), rest) } }]
+}
+
+priv fn dispatch_touch(mut b: Browser, c: Command) -> Vec<Effect> {
+    let rest = c.rest.trim()
+    if rest.is_empty() { return [Effect.Console { text: "touch ", cursor: .None }] }
+    [Effect.Run { op: Op.Touch { path: dispatch_abs(b.here(), rest) } }]
+}
+
+priv fn dispatch_symbolic_bits(s: str) -> Option<(u16, u16)> {
+    let clear: u16 = 0u16
+    let set: u16 = 0u16
+    let add = true
+    let any = false
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 43u8 {
+            add = true
+        } else if b == 45u8 {
+            add = false
+        } else if b == 114u8 || b == 119u8 || b == 120u8 {
+            let bits: u16 = if b == 114u8 { 0o444u16 } else if b == 119u8 { 0o222u16 } else { 0o111u16 }
+            if add { set = set | bits } else { clear = clear | bits }
+            any = true
+        }
+        i += 1u64
+    }
+    if any { .Some((clear, set)) } else { .None }
+}
+
+priv fn dispatch_octal_bits(s: str) -> Option<u16> {
+    if s.is_empty() || s.len() > 4u64 { return .None }
+    let m: u16 = 0u16
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 55u8 { return .None }
+        m = m * 8u16 + (b - 48u8).to_u16()
+    }
+    .Some(m)
+}
+
+priv fn dispatch_chmod(mut b: Browser, c: Command) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() == 0u64 { return dispatch_bad("Nothing to chmod") }
+    let rest = c.rest.trim()
+    if rest.is_empty() { return [Effect.Console { text: "chmod ", cursor: .None }] }
+    match dispatch_symbolic_bits(rest) {
+        .Some((clear, set)) => return [Effect.Run { op: Op.Chmod { paths: sel, clear: clear, set: set } }],
+        .None => {}
+    }
+    match dispatch_octal_bits(rest) {
+        .Some(set) => [Effect.Run { op: Op.Chmod { paths: sel, clear: 0u16, set: set } }],
+        .None => dispatch_bad("Cannot parse mode: $rest"),
+    }
+}
+
+priv fn dispatch_compress(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let quoted = match dispatch_expand_quoted("%s", m) {
+        .Some(v) => v,
+        .None => return dispatch_bad("Macro failed: nothing selected"),
+    }
+    let name = c.rest.trim()
+    let archive = if name.is_empty() { "archive.tar.gz" } else { name }
+    let line = "tar -czf ${dispatch_quote(archive)} -- $quoted"
+    [Effect.Shell { line: line, flags: "" }]
+}
+
+priv fn dispatch_extracthere(mut b: Browser, m: Macros) -> Vec<Effect> {
+    if m.buffer.is_empty() { return dispatch_bad("Nothing to extract") }
+    let quoted = match dispatch_expand_quoted("%c", m) {
+        .Some(v) => v,
+        .None => return dispatch_bad("Macro failed: nothing selected"),
+    }
+    [Effect.Shell { line: "bsdtar -xf $quoted", flags: "" }]
+}
+
+/// Leading `-flags` words and the rest of the line.
+priv fn dispatch_split_flags(raw: str) -> (str, str) {
+    let flags: Vec<str> = []
+    let i = 0u64
+    loop {
+        let at = dispatch_skip_spaces(raw, i)
+        if at >= raw.len() {
+            break (std.text.join(flags, " "), "")
+        }
+        if raw.byte(at) != 45u8 {
+            return (std.text.join(flags, " "), raw[at..raw.len()].clone())
+        }
+        let end = dispatch_word_end(raw, at)
+        flags.push(raw[at..end].clone())
+        i = end
+    }
+}
+
+priv fn dispatch_shell(b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let (flags, body) = dispatch_split_flags(c.rest.trim())
+    match dispatch_expand_quoted(body, m) {
+        .Some(line) => [Effect.Shell { line: line, flags: flags }],
+        .None => dispatch_bad("Macro failed: nothing selected"),
+    }
+}
+
+priv fn dispatch_terminal(m: Macros) -> Vec<Effect> {
+    [Effect.Shell { line: "", flags: "-t" }]
+}
+
+priv fn dispatch_open(b: Browser, c: Command, m: Macros, app: str) -> Vec<Effect> {
+    let sel = b.selection()
+    if sel.len() == 0u64 { return dispatch_bad("Nothing selected") }
+    [Effect.Open { paths: sel, app: app.clone() }]
+}
+
+priv fn dispatch_search_next(mut b: Browser, c: Command) -> Vec<Effect> {
+    if b.search.is_empty() { return dispatch_bad("No search to repeat") }
+    let forward = dispatch_bool_arg(c.rest.trim(), "forward", true)
+    let _found = b.find_next(b.search.clone(), forward)
+    dispatch_redraw()
+}
+
+priv fn dispatch_set(mut b: Browser, c: Command) -> Vec<Effect> {
+    let text = c.rest.trim()
+    if text.is_empty() { return [Effect.Console { text: "set ", cursor: .None }] }
+    let (raw_name, value) = dispatch_split_word(text)
+    let toggled = raw_name.ends_with("!")
+    let name = if toggled {
+        raw_name[0u64..raw_name.len() - 1u64].clone()
+    } else {
+        raw_name.clone()
+    }
+    let reported = dispatch_apply_setting(mut b, name, value, toggled)
+    [Effect.SetSetting { name: name, value: reported }]
+}
+
+priv fn dispatch_setlocal(mut b: Browser, c: Command) -> Vec<Effect> {
+    let text = c.rest.trim()
+    if text.is_empty() { return [Effect.Console { text: "setlocal ", cursor: .None }] }
+    let (spec, after) = dispatch_split_word(text)
+    if !spec.starts_with("path=") { return dispatch_bad("setlocal needs path=") }
+    let path = spec[5u64..spec.len()].clone()
+    let (name, value) = dispatch_split_word(after)
+    if name.is_empty() { return dispatch_bad("setlocal needs a setting name") }
+    if path == b.here() {
+        let _reported = dispatch_apply_setting(mut b, name, value, false)
+    }
+    [Effect.SetSetting { name: "local:${path}:${name}", value: value }]
+}
+
+priv fn dispatch_linemode(mut b: Browser, c: Command) -> Vec<Effect> {
+    let value = c.rest.trim()
+    if value.is_empty() { return [Effect.Console { text: "linemode ", cursor: .None }] }
+    b.linemode = value.clone()
+    [Effect.SetSetting { name: "linemode", value: value }]
+}
+
+priv fn dispatch_source(m: Macros, c: Command) -> Vec<Effect> {
+    let arg = c.rest.trim()
+    if arg.is_empty() { return dispatch_bad("source needs a path") }
+    match dispatch_expand_plain(arg, m) {
+        .Some(path) => [Effect.Source { path: if path.is_empty() { arg.clone() } else { path } }],
+        .None => dispatch_bad("Macro failed: nothing selected"),
+    }
+}
+
+priv fn dispatch_chain(mut b: Browser, c: Command, m: Macros, page: u64) -> Vec<Effect> {
+    let out = Vec.new()
+    for sub in parse_commands("chain ${c.rest}", Map.new()) {
+        for e in dispatch(mut b, sub, m, page) { out.push(e.clone()) }
+    }
+    out
+}
+
+priv fn dispatch_console(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
+    let raw = c.rest
+    let cursor: Option<u64> = .None
+    let start = 0u64
+    if raw.starts_with("-p") {
+        let i = 2u64
+        while i < raw.len() && raw.byte(i) >= 48u8 && raw.byte(i) <= 57u8 { i += 1u64 }
+        if i > 2u64 && (i == raw.len() || raw.byte(i) == 32u8) {
+            let n = dispatch_parse_u64(raw[2u64..i].clone()) ?? 0u64
+            cursor = .Some(n)
+            start = if i < raw.len() { i + 1u64 } else { i }
+        }
+    }
+    let body = raw[start..raw.len()].clone()
+    match dispatch_console_expand(body, m) {
+        .Some(text) => [Effect.Console { text: text, cursor: cursor }],
+        .None => dispatch_bad("Macro failed: nothing selected"),
+    }
+}
+
+priv fn dispatch_is_app(name: str) -> bool {
+    name.starts_with("pager_") || name.starts_with("taskview_") || name.starts_with("console_")
+        || name == "display_log" || name == "help" || name == "yank" || name == "traverse"
+        || name == "enter_bookmark" || name == "set_bookmark" || name == "unset_bookmark"
+        || name == "get_cumulative_size" || name == "scout" || name == "filter"
+        || name == "fzf_select" || name == "fzf_locate" || name == "fzf_bring"
+        || name == "draw_possible_programs"
+}
+
 /// `page` is the number of visible rows, for half and full page moves.
-pub fn dispatch(mut _b: Browser, _c: Command, _m: Macros, _page: u64) -> Vec<Effect> { [] }
+pub fn dispatch(mut b: Browser, c: Command, m: Macros, page: u64) -> Vec<Effect> {
+    let forced = c.name.ends_with("!")
+    let name = if forced { c.name[0u64..c.name.len() - 1u64].clone() } else { c.name.clone() }
+    if name == "move" { return dispatch_move(mut b, c, page) }
+    if name == "move_parent" { return dispatch_move_parent(mut b, c) }
+    if name == "cd" { return dispatch_cd(mut b, c, m) }
+    if name == "history_go" { return dispatch_history_go(mut b, c) }
+    if name == "jump_non" { return dispatch_jump_non(mut b) }
+    if dispatch_is_app(name) { return [Effect.App { command: c.clone() }] }
+    if name == "tab_new" || name == "tab_open" { return dispatch_tab_new(mut b, c, m) }
+    if name == "tab_close" { return dispatch_tab_close(mut b) }
+    if name == "tab_move" { return dispatch_tab_move(mut b, c) }
+    if name == "tab_restore" { return dispatch_tab_restore(mut b) }
+    if name == "tab_step" || name == "tab_switch" { return dispatch_tab_step(mut b, c) }
+    if name == "mark_files" { return dispatch_mark_files(mut b, c, page) }
+    if name == "toggle_visual_mode" { return dispatch_toggle_visual(mut b, c) }
+    if name == "change_mode" { return dispatch_change_mode(mut b, c) }
+    if name == "tag_toggle" { return dispatch_tag_toggle(mut b, c) }
+    if name == "tag_remove" { return dispatch_tag_remove(mut b, c) }
+    if name == "copy" { return dispatch_copy(mut b, c, false) }
+    if name == "cut" { return dispatch_copy(mut b, c, true) }
+    if name == "uncut" { return dispatch_uncut(mut b) }
+    if name == "paste" { return dispatch_paste(mut b, c, 0u8) }
+    if name == "paste_symlink" { return dispatch_paste(mut b, c, 1u8) }
+    if name == "paste_hardlink" { return dispatch_paste(mut b, c, 2u8) }
+    if name == "paste_hardlinked_subtree" { return dispatch_paste(mut b, c, 3u8) }
+    if name == "delete" { return dispatch_delete(mut b, c, forced) }
+    if name == "rename" { return dispatch_rename(mut b, c, m) }
+    if name == "rename_append" { return dispatch_rename_append(b) }
+    if name == "bulkrename" { return dispatch_bulkrename(mut b) }
+    if name == "bulkrename_or_rename" { return dispatch_bulkrename_or_rename(b) }
+    if name == "mkdir" { return dispatch_mkdir(mut b, c) }
+    if name == "touch" { return dispatch_touch(mut b, c) }
+    if name == "chmod" { return dispatch_chmod(mut b, c) }
+    if name == "compress" { return dispatch_compress(mut b, c, m) }
+    if name == "extracthere" { return dispatch_extracthere(mut b, m) }
+    if name == "shell" { return dispatch_shell(b, c, m) }
+    if name == "terminal" { return dispatch_terminal(m) }
+    if name == "edit" || name == "edit_file" { return dispatch_open(b, c, m, "$$EDITOR") }
+    if name == "my_edit" { return dispatch_open(b, c, m, "my_edit") }
+    if name == "open_with" {
+        let app = match dispatch_expand_plain(c.rest.trim().clone(), m) {
+            .Some(v) => v,
+            .None => return dispatch_bad("Macro failed: nothing selected"),
+        }
+        return dispatch_open(b, c, m, app)
+    }
+    if name == "display_file" { return dispatch_open(b, c, m, "display_file") }
+    if name == "search_next" { return dispatch_search_next(mut b, c) }
+    if name == "set" { return dispatch_set(mut b, c) }
+    if name == "setlocal" { return dispatch_setlocal(mut b, c) }
+    if name == "linemode" { return dispatch_linemode(mut b, c) }
+    if name == "source" { return dispatch_source(m, c) }
+    if name == "alias" { return dispatch_redraw() }
+    if name == "chain" { return dispatch_chain(mut b, c, m, page) }
+    if name == "redraw_window" { return dispatch_redraw() }
+    if name == "reload_cwd" { return [Effect.Load { path: b.here() }] }
+    if name == "reset" {
+        b.options = ListOptions {}
+        b.view = ViewMode.Columns
+        return dispatch_redraw()
+    }
+    if name == "console" { return dispatch_console(mut b, c, m) }
+    if name == "abort" { return [Effect.Notify { text: "", bad: false }] }
+    if name == "quit" { return [Effect.Quit { all: false }] }
+    if name == "quitall" || name == "exit" { return [Effect.Quit { all: true }] }
+    [Effect.Notify { text: "Command not found: `$name'".clone(), bad: true }]
+}

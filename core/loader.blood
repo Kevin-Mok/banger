@@ -7,3 +7,660 @@ pub enum Loaded {
     Near { path: str, preview: Preview }
     Folder { column: Column }
 }
+
+/// Terminal previews use the largest freedesktop tier.
+priv fn loader_thumb_edge() -> u32 { 1024u32 }
+
+/// A folder preview and an archive listing keep this many rows.
+priv fn loader_row_cap() -> u64 { 200u64 }
+
+/// One external tool, such as `bsdtar`, is stopped after this long.
+priv fn loader_tool_budget_ns() -> u64 { 10_000_000_000u64 }
+
+/// Finished previews kept for quick reuse.
+priv fn loader_preview_cap() -> u64 { 5u64 }
+
+/// Which job a worker is running.
+priv enum LoaderKind { Show, Folder, Near }
+
+/// One unit of work. `id` is the request number for `.Show`.
+priv struct LoaderJob {
+    id: u64
+    kind: LoaderKind
+    path: str
+    cols: u16
+    rows: u16
+    opts: ListOptions
+    epoch: u64
+}
+
+/// A preview kept for reuse. It is forgotten when the file's date or the size of the view changes.
+priv struct LoaderCached {
+    path: str
+    cols: u16
+    rows: u16
+    mtime_ns: i64
+    preview: Preview
+}
+
+/// One worker and the channel that wakes it.
+priv struct LoaderWorker {
+    id: u64
+    sink: std.sync.Sink<u8>
+}
+
+/// A result with the numbers needed to drop it before `poll` returns it.
+priv struct LoaderResult {
+    kind: LoaderKind
+    id: u64
+    epoch: u64
+    item: Loaded
+}
+
+/// Everything the workers and the app share. It is only ever touched under its mutex.
+priv struct LoaderState {
+    cache: str
+    next_id: u64
+    next_worker: u64 = 0u64
+    closed: bool = false
+    shown_id: u64 = 0u64
+    show_pending: bool = false
+    show_path: str = ""
+    show_cols: u16 = 0u16
+    show_rows: u16 = 0u16
+    near_epoch: u64 = 0u64
+    folders: Vec<LoaderJob> = []
+    near: Vec<LoaderJob> = []
+    in_flight: Vec<str> = []
+    results: Vec<LoaderResult> = []
+    finished: Vec<LoaderCached> = []
+    workers: Vec<LoaderWorker> = []
+}
+
+/// A handle on the background loader. `share` it into every worker; `close` it once.
+pub struct Loader {
+    priv state: std.sync.Shared<std.sync.Mutex<LoaderState>>
+}
+
+// ---- which preview a path gets ------------------------------------------------
+
+/// The bytes after the last `.` of `path`, lowercased, or empty.
+priv fn loader_ext(path: str) -> str {
+    let dot: u64 = path.len()
+    let i: u64 = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b = path.byte(i)
+        if b == 47u8 { return "" }
+        if b == 46u8 {
+            dot = i
+            break
+        }
+    }
+    if dot + 1u64 >= path.len() { return "" }
+    std.text.ascii_lower_str(path[dot + 1u64..path.len()].clone())
+}
+
+priv fn loader_video_ext(e: str) -> bool {
+    e == "mp4" || e == "m4v" || e == "mkv" || e == "webm" || e == "mov" || e == "avi" || e == "mpg" || e == "mpeg" || e == "ogv" || e == "ogm" || e == "wmv" || e == "flv" || e == "3gp" || e == "ts" || e == "m2ts"
+}
+
+/// Formats the shared thumbnail cache decodes, plus the ones an external tool converts.
+priv fn loader_tool_ext(e: str) -> bool {
+    e == "jpg" || e == "jpeg" || e == "webp" || e == "gif" || e == "bmp" || e == "heic" || e == "heif" || e == "pdf" || loader_video_ext(e)
+}
+
+/// True for the archive names the card lists, compressed tar included.
+priv fn loader_archive_name(path: str) -> bool {
+    let n = std.text.ascii_lower_str(path.clone())
+    if n.ends_with(".tar.gz") || n.ends_with(".tgz") || n.ends_with(".tar.bz2") || n.ends_with(".tbz") || n.ends_with(".tbz2") || n.ends_with(".tar.xz") || n.ends_with(".txz") || n.ends_with(".tar.zst") || n.ends_with(".tzst") {
+        return true
+    }
+    let e = loader_ext(path)
+    e == "zip" || e == "tar" || e == "7z" || e == "rar"
+}
+
+/// A FIFO, socket or device: listed but never opened.
+priv fn loader_special_mode(mode: u16) -> bool {
+    let format: u16 = mode & 61440u16
+    format == 4096u16 || format == 8192u16 || format == 24576u16 || format == 49152u16
+}
+
+/// A path argument that starts with `-` would read as an option, so make it `./-...` first.
+priv fn loader_tool_arg(path: str) -> str {
+    if path.len > 0u64 && path.byte(0u64) == 45u8 { "./${path}" } else { path.clone() }
+}
+
+/// A short, lowercased reason such as `permission denied`.
+priv fn loader_io_text(kind: std.sys.IoKind) -> str {
+    std.text.ascii_lower_str(std.sys.IoKind.message(kind))
+}
+
+priv fn loader_thumb_text(move e: ThumbError) -> str {
+    match e {
+        ThumbError.Unsupported => "unsupported image",
+        ThumbError.Empty => "empty file",
+        ThumbError.Broken { why } => why,
+        ThumbError.TimedOut => "thumbnail timed out",
+        ThumbError.Io { why } => why,
+    }
+}
+
+priv fn loader_be32(v: [u8], at: u64) -> u32 {
+    v[at].to_u32() << 24u32 | v[at + 1u64].to_u32() << 16u32 | v[at + 2u64].to_u32() << 8u32 | v[at + 3u64].to_u32()
+}
+
+/// The size in a PNG's own header. The image is never decoded, and a large file is not read whole.
+priv fn loader_png_size(path: str) -> Option<(u32, u32)> needs { std.sys.Fs } {
+    let fd: std.os.Fd = match try std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow) {
+        .Ok(open) => open,
+        .Err(_) => return .None,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let v: Vec<u8> = match try std.sys.Fs.read_exact_at(fd, 0u64, 24u64) {
+        .Ok(bytes) => bytes,
+        .Err(_) => return .None,
+    }
+    if v[0u64] != 137u8 || v[1u64] != 80u8 || v[2u64] != 78u8 || v[3u64] != 71u8 { return .None }
+    if v[12u64] != 73u8 || v[13u64] != 72u8 || v[14u64] != 68u8 || v[15u64] != 82u8 { return .None }
+    .Some((loader_be32(v, 16u64), loader_be32(v, 20u64)))
+}
+
+/// A PNG the terminal reads by path, or a message when its header cannot be read.
+priv fn loader_image_at(path: str) -> Preview needs { std.sys.Fs } {
+    match loader_png_size(path.clone()) {
+        .Some(size) => {
+            let (w, h) = size
+            Preview.Image { png: path.clone(), width: w, height: h }
+        },
+        .None => Preview.Message { text: "cannot read the png header" },
+    }
+}
+
+/// A folder's first 200 entries.
+priv fn loader_dir_preview(path: str) -> Preview needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match try list_dir(path.clone(), ListOptions {}) {
+        .Ok(entries) => {
+            let n = std.num.min(loader_row_cap(), entries.len())
+            Preview.Dir { entries: entries.slice(0u64, n) }
+        },
+        .Err(e) => Preview.Message { text: loader_io_text(e.kind) },
+    }
+}
+
+/// The first 200 names `bsdtar --list` prints, stopped after 10 s.
+priv fn loader_archive_preview(path: str) -> Preview needs { std.sys.Process } {
+    let c = std.sys.command("bsdtar")
+    std.sys.arg(mut c, "--list")
+    std.sys.arg(mut c, "-f")
+    std.sys.arg(mut c, loader_tool_arg(path.clone()))
+    std.sys.timeout(mut c, loader_tool_budget_ns())
+    let run = match try std.sys.Process.run_status(c) {
+        .Ok(out) => out,
+        .Err(e) => return Preview.Message { text: loader_io_text(e.kind) },
+    }
+    let all = run.stdout.lines()
+    let total = all.len()
+    let n = std.num.min(loader_row_cap(), total)
+    let lines: Vec<Vec<Span>> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        let one: Vec<Span> = Vec.new()
+        one.push(Span { text: all[i].clone() })
+        lines.push(move one)
+        i += 1u64
+    }
+    if lines.is_empty() { return Preview.Message { text: "empty archive" } }
+    Preview.Text { lines, truncated: total > n }
+}
+
+/// The shared cache's thumbnail of an image, video or PDF, made when missing.
+priv fn loader_thumb_preview(cache: str, path: str) -> Preview needs { std.sys.Fs, std.sys.Process } {
+    let edge: u32 = loader_thumb_edge()
+    let ready = thumb_ready(cache.clone(), path.clone(), edge)
+    let thumb = match ready {
+        .Some(at) => at,
+        .None => match try make_thumb(cache, path.clone(), edge) {
+            .Ok(at) => at,
+            .Err(e) => return Preview.Message { text: loader_thumb_text(move e) },
+        },
+    }
+    loader_image_at(thumb)
+}
+
+/// The preview for one path, picked from the plan's table. Every failure becomes a message.
+pub fn load_preview(cache: str, path: str, cols: u16, rows: u16) -> Preview needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let st = match try std.sys.Fs.lstat(path) {
+        .Ok(meta) => meta,
+        .Err(e) => return Preview.Message { text: loader_io_text(e.kind) },
+    }
+    let target: str = path.clone()
+    let kind = st.kind
+    let mode = st.mode
+    let len = st.len
+    if kind is std.sys.FileKind.Symlink {
+        let resolved = match try std.sys.Fs.resolve(path) {
+            .Ok(at) => at,
+            .Err(_) => return Preview.Message { text: "broken link" },
+        }
+        let rst = match try std.sys.Fs.stat(resolved.clone()) {
+            .Ok(meta) => meta,
+            .Err(_) => return Preview.Message { text: "broken link" },
+        }
+        target = resolved
+        kind = rst.kind
+        mode = rst.mode
+        len = rst.len
+    }
+    if kind is std.sys.FileKind.Other { return Preview.Message { text: "not a regular file" } }
+    if loader_special_mode(mode) { return Preview.Message { text: "not a regular file" } }
+    if kind is std.sys.FileKind.Dir { return loader_dir_preview(target) }
+    if len == 0u64 { return Preview.Message { text: "empty file" } }
+    let ext = loader_ext(target)
+    if ext == "png" { return loader_image_at(target) }
+    if loader_archive_name(target) { return loader_archive_preview(target) }
+    if loader_tool_ext(ext) { return loader_thumb_preview(cache, target) }
+    match try text_preview(target, cols, rows) {
+        .Ok(seen) => seen,
+        .Err(e) => Preview.Message { text: loader_io_text(e.kind) },
+    }
+}
+
+// ---- finished previews --------------------------------------------------------
+
+/// Stores `preview`, replacing a copy of the same path and view size, then keeps only five.
+priv fn loader_cache_insert(mut c: Vec<LoaderCached>, path: str, cols: u16, rows: u16, mtime_ns: i64, move preview: Preview) {
+    let at: Option<u64> = .None
+    let i: u64 = 0
+    while i < c.len() {
+        if c[i].path == path && c[i].cols == cols && c[i].rows == rows { at = .Some(i) }
+        i += 1u64
+    }
+    let fresh = LoaderCached { path: path.clone(), cols, rows, mtime_ns, preview: move preview }
+    match at {
+        .Some(k) => { c[k] = fresh },
+        .None => c.push(move fresh),
+    }
+    while c.len() > loader_preview_cap() {
+        let _ = std.Vec.try_remove<LoaderCached>(mut c, 0u64)
+    }
+}
+
+/// Takes the preview for `path` when it is still for date `mtime_ns`. A different date removes it.
+priv fn loader_cache_take(mut c: Vec<LoaderCached>, path: str, cols: u16, rows: u16, mtime_ns: i64) -> Option<Preview> {
+    let at: Option<u64> = .None
+    let i: u64 = 0
+    while i < c.len() {
+        if c[i].path == path && c[i].cols == cols && c[i].rows == rows { at = .Some(i) }
+        i += 1u64
+    }
+    let hit: Option<LoaderCached> = match at {
+        .Some(k) => std.Vec.try_remove<LoaderCached>(mut c, k),
+        .None => .None,
+    }
+    match hit {
+        .Some(e) => if e.mtime_ns == mtime_ns { .Some(e.preview) } else { .None },
+        .None => .None,
+    }
+}
+
+// ---- the loader state ---------------------------------------------------------
+
+/// A flat list of the jobs in `v` whose path is not already loading, first one first.
+priv fn loader_take_job(mut v: Vec<LoaderJob>, in_flight: Vec<str>) -> Option<LoaderJob> {
+    let at = std.Vec.find_index<LoaderJob>(v, |j: LoaderJob| -> bool { !in_flight.contains(j.path.clone()) })
+    match at {
+        .Some(k) => {
+            let job = std.Vec.get_cloned<LoaderJob>(v, k)
+            let _ = std.Vec.try_remove<LoaderJob>(mut v, k)
+            job
+        },
+        .None => .None,
+    }
+}
+
+/// Removes the first `path` from the loading list.
+priv fn loader_unmark(mut st: LoaderState, path: str) {
+    let kept: Vec<str> = Vec.new()
+    let done: bool = false
+    for p in move std.mem.take(mut st.in_flight) {
+        if !done && p == path {
+            done = true
+            continue
+        }
+        kept.push(p)
+    }
+    st.in_flight = kept
+}
+
+/// Wakes every parked worker. A worker that is busy simply finds an extra wake later.
+priv fn loader_wake(l: Loader) {
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        for i in 0..st.workers.len() {
+            let _ = std.sync.Sink.try_send<u8>(st.workers[i].sink, 0u8)
+        }
+    })
+}
+
+/// The next job in priority order: the newest request, then folders, then neighbours.
+priv fn loader_next(l: Loader) -> Option<LoaderJob> {
+    std.sync.Shared.with_mutex<LoaderState, Option<LoaderJob>>(l.state, |mut st| -> Option<LoaderJob> {
+        if st.closed { return .None }
+        let want = st.show_path.clone()
+        if st.show_pending && !st.in_flight.contains(want.clone()) {
+            st.show_pending = false
+            st.in_flight.push(want.clone())
+            return .Some(LoaderJob {
+                id: st.shown_id,
+                kind: LoaderKind.Show,
+                path: want,
+                cols: st.show_cols,
+                rows: st.show_rows,
+                opts: ListOptions {},
+                epoch: 0u64,
+            })
+        }
+        let folder = loader_take_job(mut st.folders, st.in_flight)
+        match folder {
+            .Some(job) => {
+                st.in_flight.push(job.path.clone())
+                return .Some(job)
+            },
+            .None => {},
+        }
+        let near = loader_take_job(mut st.near, st.in_flight)
+        match near {
+            .Some(job) => {
+                st.in_flight.push(job.path.clone())
+                return .Some(job)
+            },
+            .None => {},
+        }
+        .None
+    })
+}
+
+priv fn loader_is_closed(l: Loader) -> bool {
+    std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool { st.closed })
+}
+
+priv fn loader_cache_root(l: Loader) -> str {
+    std.sync.Shared.with_mutex<LoaderState, str>(l.state, |mut st| -> str { st.cache.clone() })
+}
+
+/// The file's date in nanoseconds, or nothing when it vanished.
+priv fn loader_mtime(path: str) -> Option<i64> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(st) => .Some(st.modified.ns),
+        .Err(_) => .None,
+    }
+}
+
+/// A column, loaded or failed. A failed folder still reports that its load finished, with the reason.
+priv fn loader_column(path: str, o: ListOptions) -> Column needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match try list_dir(path.clone(), o) {
+        .Ok(entries) => Column { path: path.clone(), entries: entries, loaded: true },
+        .Err(e) => Column { path: path.clone(), entries: Vec.new<Entry>(), loaded: true, error: loader_io_text(e.kind) },
+    }
+}
+
+/// Delivers a preview unless its selection is old, and promotes a neighbour that became the selection.
+priv fn loader_finish(l: Loader, move job: LoaderJob, move preview: Preview) {
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        loader_unmark(mut st, job.path.clone())
+        let latest = st.shown_id
+        if job.kind is .Show {
+            if job.id == latest {
+                st.results.push(LoaderResult {
+                    kind: LoaderKind.Show,
+                    id: job.id,
+                    epoch: 0u64,
+                    item: Loaded.Shown { id: job.id, path: job.path.clone(), preview: move preview },
+                })
+            }
+        } else if job.kind is .Near {
+            if st.show_pending && st.show_path == job.path {
+                st.show_pending = false
+                st.results.push(LoaderResult {
+                    kind: LoaderKind.Show,
+                    id: latest,
+                    epoch: 0u64,
+                    item: Loaded.Shown { id: latest, path: job.path.clone(), preview: move preview },
+                })
+            } else if job.epoch == st.near_epoch && job.path != st.show_path {
+                st.results.push(LoaderResult {
+                    kind: LoaderKind.Near,
+                    id: 0u64,
+                    epoch: job.epoch,
+                    item: Loaded.Near { path: job.path.clone(), preview: move preview },
+                })
+            }
+        }
+    })
+}
+
+priv fn loader_finish_dir(l: Loader, move job: LoaderJob, move column: Column) {
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        loader_unmark(mut st, job.path.clone())
+        st.results.push(LoaderResult {
+            kind: LoaderKind.Folder,
+            id: 0u64,
+            epoch: 0u64,
+            item: Loaded.Folder { column: move column },
+        })
+    })
+}
+
+/// Runs one job to the end. The lock is never held while a file is read or a tool runs.
+priv fn loader_run(l: Loader, move job: LoaderJob) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if job.kind is .Folder {
+        let column = loader_column(job.path.clone(), job.opts.clone())
+        loader_finish_dir(l, move job, move column)
+        return
+    }
+    let cache = loader_cache_root(l)
+    let mtime = loader_mtime(job.path.clone())
+    let hit: Option<Preview> = match mtime {
+        .Some(t) => loader_cache_lookup(l, job.path.clone(), job.cols, job.rows, t),
+        .None => .None,
+    }
+    let preview = match hit {
+        .Some(seen) => seen,
+        .None => load_preview(cache.clone(), job.path.clone(), job.cols, job.rows),
+    }
+    match mtime {
+        .Some(t) => loader_cache_put(l, job.path.clone(), job.cols, job.rows, t, preview.clone()),
+        .None => {},
+    }
+    loader_finish(l, move job, move preview)
+}
+
+/// Runs at most one queued job. Tests use this to prove the order without any timing.
+priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match loader_next(l) {
+        .Some(job) => {
+            loader_run(l, move job)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Registers this worker's channel in the shared state, or releases it when the loader already closed.
+priv fn loader_register(l: Loader, move sink: std.sync.Sink<u8>) -> bool {
+    std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
+        if st.closed {
+            std.sync.Sink.release<u8>(move sink)
+            return false
+        }
+        st.next_worker += 1u64
+        st.workers.push(LoaderWorker { id: st.next_worker, sink: move sink })
+        true
+    })
+}
+
+/// Releases one handle and the state it shares once no worker is left.
+priv fn loader_release(move l: Loader) {
+    std.sync.Shared.release_mutex_with<LoaderState>(move l.state, |move st| {
+        let LoaderState { workers, .. } = move st
+        std.Vec.drain_with<LoaderWorker>(move workers, |move w| {
+            let LoaderWorker { sink, .. } = move w
+            std.sync.Sink.release<u8>(move sink)
+        })
+    })
+}
+
+// ---- the public loader --------------------------------------------------------
+
+pub fn Loader.new(cache: str) -> Loader {
+    Loader { state: std.sync.Shared.new_mutex<LoaderState>(LoaderState {
+        cache: cache.clone(),
+        next_id: 0u64,
+        folders: Vec.new<LoaderJob>(),
+        near: Vec.new<LoaderJob>(),
+        in_flight: Vec.new<str>(),
+        results: Vec.new<LoaderResult>(),
+        finished: Vec.new<LoaderCached>(),
+        workers: Vec.new<LoaderWorker>(),
+    }) }
+}
+
+/// Another handle for a worker. Each one must be released by `close` or by `work` returning.
+pub fn Loader.share(l: Loader) -> Loader {
+    Loader { state: std.sync.Shared.share<std.sync.Mutex<LoaderState>>(l.state) }
+}
+
+/// Holds the newest request and its neighbours. Returns its number. This never touches the disk.
+pub fn Loader.request(mut l: Loader, path: str, cols: u16, rows: u16, near: Vec<str>) -> u64 {
+    let id = std.sync.Shared.with_mutex<LoaderState, u64>(l.state, |mut st| -> u64 {
+        st.next_id += 1u64
+        let id = st.next_id
+        st.shown_id = id
+        st.show_pending = true
+        st.show_path = path.clone()
+        st.show_cols = cols
+        st.show_rows = rows
+        st.near_epoch += 1u64
+        let jobs: Vec<LoaderJob> = Vec.new()
+        for p in near {
+            if p == path { continue }
+            if !loader_jobs_have(jobs, p.clone()) && !st.in_flight.contains(p.clone()) {
+                jobs.push(LoaderJob { id: 0u64, kind: LoaderKind.Near, path: p.clone(), cols, rows, opts: ListOptions {}, epoch: st.near_epoch })
+            }
+        }
+        st.near = move jobs
+        id
+    })
+    loader_wake(l)
+    id
+}
+
+/// True when `jobs` already holds `path`.
+priv fn loader_jobs_have(jobs: Vec<LoaderJob>, path: str) -> bool {
+    for job in jobs {
+        if job.path == path { return true }
+    }
+    false
+}
+
+/// Queues one folder. A folder already queued or loading is not queued again. This never touches the disk.
+pub fn Loader.load_dir(mut l: Loader, path: str, o: ListOptions) {
+    let added = std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
+        if st.closed { return false }
+        if st.in_flight.contains(path.clone()) { return false }
+        for job in st.folders {
+            if job.path == path { return false }
+        }
+        st.folders.push(LoaderJob {
+            id: 0u64,
+            kind: LoaderKind.Folder,
+            path: path.clone(),
+            cols: 0u16,
+            rows: 0u16,
+            opts: o.clone(),
+            epoch: 0u64,
+        })
+        true
+    })
+    if added { loader_wake(l) }
+}
+
+/// Takes every finished result. Old selections and old neighbour sets are dropped here.
+pub fn Loader.poll(mut l: Loader) -> Vec<Loaded> {
+    std.sync.Shared.with_mutex<LoaderState, Vec<Loaded>>(l.state, |mut st| -> Vec<Loaded> {
+        let all = std.mem.take(mut st.results)
+        let shown = st.shown_id
+        let epoch = st.near_epoch
+        let out: Vec<Loaded> = Vec.new()
+        for r in move all {
+            let keep = match r.kind {
+                LoaderKind.Show => r.id == shown,
+                LoaderKind.Near => r.epoch == epoch,
+                LoaderKind.Folder => true,
+            }
+            if keep {
+                match r.item {
+                    Loaded.Shown { id, path, preview } => out.push(Loaded.Shown { id, path, preview }),
+                    Loaded.Near { path, preview } => out.push(Loaded.Near { path, preview }),
+                    Loaded.Folder { column } => out.push(Loaded.Folder { column }),
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Stops every worker and releases this handle. Waiting workers return at once; a busy one
+/// returns when its current job ends.
+pub fn Loader.close(move l: Loader) {
+    let workers = std.sync.Shared.with_mutex<LoaderState, Vec<LoaderWorker>>(l.state, |mut st| -> Vec<LoaderWorker> {
+        st.closed = true
+        st.show_pending = false
+        st.folders = Vec.new<LoaderJob>()
+        st.near = Vec.new<LoaderJob>()
+        std.mem.take(mut st.workers)
+    })
+    for w in move workers {
+        let LoaderWorker { sink, .. } = move w
+        std.sync.Sink.close<u8>(sink)
+        std.sync.Sink.release<u8>(move sink)
+    }
+    loader_release(move l)
+}
+
+/// Remembers one finished preview for quick reuse.
+priv fn loader_cache_put(l: Loader, path: str, cols: u16, rows: u16, mtime_ns: i64, move preview: Preview) {
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        loader_cache_insert(mut st.finished, path.clone(), cols, rows, mtime_ns, move preview)
+    })
+}
+
+/// Takes a finished preview for the same path, view size and date.
+priv fn loader_cache_lookup(l: Loader, path: str, cols: u16, rows: u16, mtime_ns: i64) -> Option<Preview> {
+    std.sync.Shared.with_mutex<LoaderState, Option<Preview>>(l.state, |mut st| -> Option<Preview> {
+        loader_cache_take(mut st.finished, path.clone(), cols, rows, mtime_ns)
+    })
+}
+
+/// One worker. It returns after `close`. With nothing to do it sleeps on its channel until a
+/// request, a folder, a neighbour or `close` wakes it.
+pub fn Loader.work(move l: Loader) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let ch: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0u64)
+    let rx = std.sync.Channel.with_receiver<u8, std.sync.Receiver<u8>>(ch, |r| std.sync.Receiver.share<u8>(r))
+    let sink = std.sync.Channel.sink<u8>(ch)
+    defer std.sync.Receiver.release<u8>(move rx)
+    defer std.sync.Channel.release<u8>(move ch)
+    if !loader_register(l, move sink) {
+        loader_release(move l)
+        return
+    }
+    loop {
+        if loader_step(l) { continue }
+        if loader_is_closed(l) { break }
+        match try std.sync.Receiver.recv<u8>(rx) {
+            .Ok(_) => {},
+            .Err(_) => break,
+        }
+    }
+    loader_release(move l)
+}

@@ -1,0 +1,441 @@
+namespace bangercore
+
+fn loader_test_nib(c: u8) -> u8 { if c >= 97u8 { c - 87u8 } else { c - 48u8 } }
+
+fn loader_test_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for i in 0..s.len() / 2 {
+        out.push(loader_test_nib(s.byte(2u64 * i)) * 16u8 + loader_test_nib(s.byte(2u64 * i + 1u64)))
+    }
+    out
+}
+
+/// A valid 40 x 30 grayscale PNG.
+fn loader_test_png() -> Vec<u8> {
+    loader_test_hex("89504e470d0a1a0a0000000d49484452000000280000001e08000000007bb603010000001849444154789c63682012308c2a1c5538aa7054e160560800c13d581ff6dc9e710000000049454e44ae426082")
+}
+
+fn loader_test_write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, bytes)?
+}
+
+fn loader_test_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+fn loader_test_fifo(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("mkfifo")
+    std.sys.arg(mut c, path)
+    let _ = std.sys.Process.run(c)?
+}
+
+fn loader_test_chmod(path: str, mode: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("chmod")
+    std.sys.arg(mut c, mode)
+    std.sys.arg(mut c, "--")
+    std.sys.arg(mut c, path)
+    let _ = std.sys.Process.run(c)?
+}
+
+/// Builds `archive` from the `n` names `n0` to `n{n - 1}` inside `dir`.
+fn loader_test_tar(archive: str, dir: str, n: u64) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bsdtar")
+    std.sys.arg(mut c, "-cf")
+    std.sys.arg(mut c, archive)
+    std.sys.arg(mut c, "-C")
+    std.sys.arg(mut c, dir)
+    for i in 0..n {
+        std.sys.arg(mut c, "n${i}")
+    }
+    let _ = std.sys.Process.run(c)?
+}
+
+fn loader_test_has_text(lines: Vec<Vec<Span>>, name: str) -> bool {
+    for line in lines {
+        for span in line {
+            if span.text == name { return true }
+        }
+    }
+    false
+}
+
+test "a png previews by its path and header size" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-png")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "pic.png")
+        loader_test_write(src.clone(), loader_test_png())?
+        let seen: Preview = load_preview(cache, src.clone(), 80u16, 24u16)
+        match seen {
+            .Image { png, width, height } => {
+                assert png == src
+                assert width == 40u32
+                assert height == 30u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a jpeg previews from its cached thumbnail" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-thumb")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "photo.jpg")
+        loader_test_write(src.clone(), loader_test_png())?
+        let seen: Preview = load_preview(cache, src.clone(), 80u16, 24u16)
+        match seen {
+            .Image { png, width, height } => {
+                assert png == thumb_path(cache.clone(), src.clone(), 1024u32)
+                assert width == 40u32
+                assert height == 30u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a text file previews as styled lines" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-text")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "notes.txt")
+        loader_test_text(src.clone(), "hello\nworld\n")?
+        let seen: Preview = load_preview(cache, src, 80u16, 24u16)
+        match seen {
+            .Text { lines, truncated } => {
+                assert lines.len() == 2u64
+                assert !truncated
+                assert lines[0u64][0u64].text == "hello"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "an empty file is a message" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-empty")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "empty.txt")
+        std.sys.Fs.write(src.clone(), Vec.new<u8>())?
+        let seen: Preview = load_preview(cache, src, 80u16, 24u16)
+        match seen {
+            .Message { text } => assert text.contains("empty"),
+            _ => assert false,
+        }
+    }
+}
+
+test "a broken link is a message and is never opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-link")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "dangling")
+        std.sys.Fs.symlink("/no/such/target", src.clone())?
+        let seen: Preview = load_preview(cache, src, 80u16, 24u16)
+        match seen {
+            .Message { text } => assert text.contains("link"),
+            _ => assert false,
+        }
+    }
+}
+
+test "a fifo is a message and is never opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-fifo")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let src = std.path.join(root.clone(), "pipe")
+        loader_test_fifo(src.clone())?
+        let seen: Preview = load_preview(cache, src, 80u16, 24u16)
+        match seen {
+            .Message { text } => assert text.contains("regular"),
+            _ => assert false,
+        }
+    }
+}
+
+test "a device is a message and is never opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let seen: Preview = load_preview("/tmp/opencode/rb-loader-cache", "/dev/null", 80u16, 24u16)
+        match seen {
+            .Message { text } => assert text.contains("regular"),
+            _ => assert false,
+        }
+    }
+}
+
+test "a folder previews its first two hundred entries" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-dir")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let dir = std.path.join(root.clone(), "many")
+        std.sys.Fs.create_dir(dir.clone())?
+        let i: u64 = 0
+        while i < 205u64 {
+            loader_test_text(std.path.join(dir.clone(), "n${i}"), "${i}\n")?
+            i += 1u64
+        }
+        let seen: Preview = load_preview(cache, dir, 80u16, 24u16)
+        match seen {
+            .Dir { entries } => {
+                assert entries.len() == 200u64
+                assert entries[0u64].name == "n0"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "an archive lists its first two hundred names" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-archive")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let dir = std.path.join(root.clone(), "arc")
+        std.sys.Fs.create_dir(dir.clone())?
+        let i: u64 = 0
+        while i < 205u64 {
+            loader_test_text(std.path.join(dir.clone(), "n${i}"), "${i}\n")?
+            i += 1u64
+        }
+        let archive = std.path.join(root.clone(), "many.tar")
+        loader_test_tar(archive.clone(), dir, 205u64)?
+        let seen: Preview = load_preview(cache, archive, 80u16, 24u16)
+        match seen {
+            .Text { lines, truncated } => {
+                assert lines.len() == 200u64
+                assert truncated
+                assert loader_test_has_text(lines, "n0")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a path that starts with a dash stays a plain argument" {
+    provide { std.sys.Host } {
+        assert loader_tool_arg("-a.tar") == "./-a.tar"
+        assert loader_tool_arg("/tmp/-a.tar") == "/tmp/-a.tar"
+    }
+}
+
+test "fifty quick requests run the newest only and deliver it once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-newest")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let files: Vec<str> = Vec.new()
+        let i: u64 = 0
+        while i < 50u64 {
+            let f = std.path.join(root.clone(), "f${i}.txt")
+            loader_test_text(f.clone(), "line ${i}\n")?
+            files.push(f)
+            i += 1u64
+        }
+        let l = Loader.new(cache)
+        for f in files {
+            let _ = l.request(f, 80u16, 24u16, Vec.new<str>())
+        }
+        let jobs: u64 = 0
+        while loader_step(l) { jobs += 1u64 }
+        let got: Vec<Loaded> = l.poll()
+        assert jobs == 1u64
+        assert got.len() == 1u64
+        let last = std.path.join(root.clone(), "f49.txt")
+        match got[0u64] {
+            .Shown { id, path, preview } => {
+                assert id == 50u64
+                assert path == last
+                match preview {
+                    .Text { .. } => {},
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+        Loader.close(move l)
+    }
+}
+
+test "the newest request goes before folders and folders before neighbours" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-order")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let dir = std.path.join(root.clone(), "here")
+        std.sys.Fs.create_dir(dir.clone())?
+        loader_test_text(std.path.join(dir.clone(), "inner.txt"), "x\n")?
+        let shown = std.path.join(root.clone(), "shown.txt")
+        let other = std.path.join(root.clone(), "other.txt")
+        loader_test_text(shown.clone(), "shown\n")?
+        loader_test_text(other.clone(), "other\n")?
+        let l = Loader.new(cache)
+        let near: Vec<str> = Vec.new<str>()
+        near.push(other.clone())
+        let _ = l.request(shown.clone(), 80u16, 24u16, near)
+        l.load_dir(dir.clone(), ListOptions {})
+        let jobs: u64 = 0
+        while loader_step(l) { jobs += 1u64 }
+        let got: Vec<Loaded> = l.poll()
+        assert jobs == 3u64
+        assert got.len() == 3u64
+        match got[0u64] {
+            .Shown { path, .. } => assert path == shown,
+            _ => assert false,
+        }
+        match got[1u64] {
+            .Folder { column } => {
+                assert column.path == dir
+                assert column.loaded
+            },
+            _ => assert false,
+        }
+        match got[2u64] {
+            .Near { path, .. } => assert path == other,
+            _ => assert false,
+        }
+        Loader.close(move l)
+    }
+}
+
+test "a finished preview for an old selection is never delivered" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-stale")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let a = std.path.join(root.clone(), "a.txt")
+        let b = std.path.join(root.clone(), "b.txt")
+        loader_test_text(a.clone(), "a\n")?
+        loader_test_text(b.clone(), "b\n")?
+        let l = Loader.new(cache)
+        let _ = l.request(a.clone(), 80u16, 24u16, Vec.new<str>())
+        let ran = loader_step(l)
+        assert ran
+        let first: Vec<Loaded> = l.poll()
+        assert first.len() == 1u64
+        let _ = l.request(b.clone(), 80u16, 24u16, Vec.new<str>())
+        let stale: Vec<Loaded> = l.poll()
+        assert stale.is_empty()
+        let ran2 = loader_step(l)
+        assert ran2
+        let second: Vec<Loaded> = l.poll()
+        assert second.len() == 1u64
+        match second[0u64] {
+            .Shown { id, path, .. } => {
+                assert id == 2u64
+                assert path == b
+            },
+            _ => assert false,
+        }
+        Loader.close(move l)
+    }
+}
+
+test "a folder asked for twice is loaded once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-twice")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let dir = std.path.join(root.clone(), "here")
+        std.sys.Fs.create_dir(dir.clone())?
+        loader_test_text(std.path.join(dir.clone(), "inner.txt"), "x\n")?
+        let l = Loader.new(cache)
+        l.load_dir(dir.clone(), ListOptions {})
+        l.load_dir(dir.clone(), ListOptions {})
+        let jobs: u64 = 0
+        while loader_step(l) { jobs += 1u64 }
+        let got: Vec<Loaded> = l.poll()
+        assert jobs == 1u64
+        assert got.len() == 1u64
+        match got[0u64] {
+            .Folder { column } => {
+                assert column.path == dir
+                assert column.entries.len() == 1u64
+            },
+            _ => assert false,
+        }
+        Loader.close(move l)
+    }
+}
+
+test "a folder that cannot be read reports why in its column" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-denied")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let dir = std.path.join(root.clone(), "secret")
+        std.sys.Fs.create_dir(dir.clone())?
+        loader_test_chmod(dir.clone(), "000")?
+        let l = Loader.new(cache)
+        l.load_dir(dir.clone(), ListOptions {})
+        let jobs: u64 = 0
+        while loader_step(l) { jobs += 1u64 }
+        let got: Vec<Loaded> = l.poll()
+        assert jobs == 1u64
+        match got[0u64] {
+            .Folder { column } => {
+                assert column.loaded
+                assert column.error.contains("denied")
+            },
+            _ => assert false,
+        }
+        Loader.close(move l)
+        loader_test_chmod(dir, "755")?
+    }
+}
+
+test "close returns even while a worker is waiting for work" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-close")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let cache = std.path.join(root.clone(), "cache")
+        let l = Loader.new(cache)
+        let closer = Loader.share(l)
+        scope {
+            let task = fork { Loader.work(Loader.share(l)) }
+            Loader.close(move closer)
+            let _ = std.tasks.Task.join_ok(move task)
+        }
+        Loader.close(move l)
+        assert true
+    }
+}
+
+test "the preview cache keeps five entries and forgets a changed file" {
+    provide { std.sys.Host } {
+        let c: Vec<LoaderCached> = Vec.new<LoaderCached>()
+        let i: i64 = 0
+        while i < 6i64 {
+            let p = "/p${i}"
+            loader_cache_insert(mut c, p, 80u16, 24u16, 1000i64, Preview.Message { text: "m${i}" })
+            i += 1i64
+        }
+        assert c.len() == 5u64
+        assert loader_cache_take(mut c, "/p0", 80u16, 24u16, 1000i64) is .None
+        assert loader_cache_take(mut c, "/p5", 80u16, 24u16, 1000i64) is .Some(_)
+        assert loader_cache_take(mut c, "/p1", 80u16, 24u16, 2000i64) is .None
+        assert c.len() == 3u64
+    }
+}

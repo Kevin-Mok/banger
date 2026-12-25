@@ -60,6 +60,18 @@ Near an edge the list scrolls so 8 rows stay visible beyond the cursor. At the e
 - Unknown command: ``Command not found: `foo'``.
 - The console keeps history: Up shows the last command, including ones that failed.
 
+## Marks, visual mode, macros and sorting
+
+- Marks belong to one folder. In a folder without marks the selection is the file under the cursor.
+- In visual mode the range counts as selected at once, together with earlier marks.
+- `mark_files toggle=True` also moves the cursor down one row.
+- Digits before a key are a count, never keys themselves.
+- `%f` and `%s` give bare names, `%d` the full folder.
+- Only `chain` splits a line at `;`. In `shell a; b` the shell gets the `;`.
+- Copies keep mode and modification time, for files and folders.
+- `mtime` and `ctime` sort newest first, `size` largest first. `natural` and `basename` go up and ignore case. Folders come first.
+- Sizes drop trailing zeros: `2 K`, `1.5 K`, `9.99 K`, `100 K`, `977 K`.
+
 ## Commands the live config uses
 
 Moving: `move`, `move_parent`, `cd`, `history_go`, `traverse`, `jump_non`, `enter_bookmark`, `set_bookmark`, `unset_bookmark`.

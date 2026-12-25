@@ -129,6 +129,7 @@ namespace rbcore
     Redraw, Quit { all: bool }, Load { path: str }, Open { paths: Vec<str>, app: str }, Shell { line: str, flags: str }
     Console { text: str, cursor: Option<u64> }, Pager { title: str, text: str }, Run(Op), Notify { text: str, bad: bool }
     Source { path: str }, Pick { dirs_only: bool }, BulkRename { paths: Vec<str> }, SetSetting { name: str, value: str }
+    App { command: Command }
 }
 /// `fg` 0 is the terminal's default; otherwise 0x01RRGGBB.
 @derive(Eq, Show) pub struct Span { text: str, fg: u32 = 0, bold: bool = false, italic: bool = false }
@@ -258,7 +259,7 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 
 ### Wave 3: join the parts (needs waves 1 and 2 merged)
 
-**`command-dispatch`**: `core/dispatch.blood`, `pub fn dispatch(mut b: Browser, c: Command, m: Macros) -> Vec<Effect>`. Pure: it changes `Browser` and returns effects, and never touches the disk. Covers every command name in the live config (`docs/ranger-behavior.md` lists them). Tests (30): at least one per command family, unknown command notifies. Commit `feat(core): run ranger commands`.
+**`command-dispatch`**: `core/dispatch.blood`, `pub fn dispatch(mut b: Browser, c: Command, m: Macros, page: u64) -> Vec<Effect>`. Pure: it changes `Browser` and returns effects, and never touches the disk. Covers every command name in the live config (`docs/ranger-behavior.md` lists them). Tests (30): at least one per command family, unknown command notifies. Commit `feat(core): run ranger commands`.
 
 **`preview-loader`**: `core/loader.blood`, `Loader.request(mut l: Loader, path: str, cols: u16, rows: u16) -> u64`, `Loader.poll(mut l: Loader) -> Vec<(u64, str, Preview)>`. Picks the preview type, drops stale answers, preloads one neighbour each way. Tests (10, `Tasks.Deterministic`): 50 fast requests deliver only the last. Commit `feat(core): load previews in background`.
 

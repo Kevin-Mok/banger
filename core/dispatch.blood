@@ -1,4 +1,5 @@
 /// Runs ranger commands. Changes `Browser` and returns effects; never touches the disk.
 namespace rbcore
 
-pub fn dispatch(mut _b: Browser, _c: Command, _m: Macros) -> Vec<Effect> { [] }
+/// `page` is the number of visible rows, for half and full page moves.
+pub fn dispatch(mut _b: Browser, _c: Command, _m: Macros, _page: u64) -> Vec<Effect> { [] }

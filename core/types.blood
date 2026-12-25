@@ -73,6 +73,8 @@ pub enum Effect {
     Pick { dirs_only: bool }
     BulkRename { paths: Vec<str> }
     SetSetting { name: str, value: str }
+    /// A command only the app can run: pager, tasks, bookmarks, log, help, clipboard, saving tags.
+    App { command: Command }
 }
 
 /// Styled text. `fg` 0 is the default colour; otherwise it is `0x01RRGGBB`.

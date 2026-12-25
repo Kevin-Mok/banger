@@ -422,6 +422,7 @@ fn app_choice_accept(mut a: App, index: u64) -> Vec<bangercore.Effect> {
     a.choices_paths = []
     a.choices_app = false
     a.choices_index = 0u64
+    a.console = .None
     a.dirty = true
     if app {
         return [bangercore.Effect.Open { paths: paths, app: "${index}" }]

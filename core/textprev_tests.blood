@@ -227,3 +227,242 @@ test "text_preview fails with the path when the file is missing" {
         assert failed
     }
 }
+
+priv fn textprev_test_big_bytes(fill: u8, nul_at: u64) -> std.bytes.Bytes {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(5242880u64)
+    let i: u64 = 0u64
+    while i < 5242880u64 {
+        if i == nul_at {
+            raw.push_byte(0u8)
+        } else if i % 64u64 == 63u64 {
+            raw.push_byte(0x0au8)
+        } else {
+            raw.push_byte(fill)
+        }
+        i += 1u64
+    }
+    raw
+}
+
+priv fn textprev_test_euro_bytes() -> std.bytes.Bytes {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(5242880u64)
+    let i: u64 = 0u64
+    while i < 5242880u64 {
+        let k: u64 = i % 3u64
+        if k == 0u64 {
+            raw.push_byte(0xe2u8)
+        } else if k == 1u64 {
+            raw.push_byte(0x82u8)
+        } else {
+            raw.push_byte(0xacu8)
+        }
+        i += 1u64
+    }
+    raw
+}
+
+test "tabs expand to the next stop across spans" {
+    let bytes = std.bytes.of_str("\x1b[31mab\x1b[0m\tc\td")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert textprev_all_text(lines) == "ab      c       d"
+}
+
+test "a leading tab fills eight columns" {
+    let bytes = std.bytes.of_str("\tx")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert textprev_all_text(lines) == "        x"
+}
+
+test "a huge escape parameter does not overflow" {
+    let bytes = std.bytes.of_str("\x1b[99999999999999999999mx")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert textprev_all_text(lines) == "x"
+    assert lines[0][0].fg == 0u32
+}
+
+test "a truncated escape at the end is dropped" {
+    let a = std.bytes.of_str("a\x1b[31")
+    assert textprev_all_text(parse_sgr(a.view_of())) == "a"
+    let b = std.bytes.of_str("a\x1b[38;5")
+    assert textprev_all_text(parse_sgr(b.view_of())) == "a"
+}
+
+test "a non-SGR escape does not change the style" {
+    let bytes = std.bytes.of_str("\x1b[1Jx")
+    let lines: Vec<Vec<Span>> = parse_sgr(bytes.view_of())
+    assert !lines[0][0].bold
+}
+
+test "C1 controls and their strings are removed" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_bytes([0x61u8, 0xc2u8, 0x85u8, 0x62u8])
+    raw.push_bytes([0xc2u8, 0x9du8, 0x30u8, 0x3bu8, 0x74u8, 0xc2u8, 0x9cu8])
+    raw.push_bytes([0xc2u8, 0x9bu8, 0x33u8, 0x31u8, 0x6du8, 0x63u8])
+    let lines: Vec<Vec<Span>> = parse_sgr(raw.view_of())
+    assert textprev_all_text(lines) == "abc"
+    assert lines[0][1].fg == 0x01CD0000u32
+}
+
+test "a shebang script without an extension is highlighted" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-sb")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "run")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("#!/bin/sh\necho hi\n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert lines.len() == 2u64
+                assert textprev_has_color(lines)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a NUL near the start makes a large file binary with its real size" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-nul")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "big.py")?
+        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x61u8, 100u64)))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Message { text } => {
+                assert text.starts_with("binary py")
+                assert text.ends_with("5242880 bytes")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a file over 2 MiB still previews its start" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-big")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "long.txt")?
+        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x61u8, 9999999999u64)))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert truncated
+                assert lines.len() == 10u64
+                assert textprev_line_text(lines[0]).starts_with("aaaa")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a 5 MiB JSON file previews as plain text" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-bigjson")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "big.json")?
+        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x31u8, 9999999999u64)))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert truncated
+                assert lines.len() == 10u64
+                assert !textprev_has_color(lines)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "multi-byte text cut at the sniff window is still text" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-euro")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "euro.txt")?
+        std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_euro_bytes()))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => assert truncated,
+            _ => assert false,
+        }
+    }
+}
+
+test "a missing highlighter falls back to plain markdown" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-md")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "notes.md")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("# Title\n*x*\n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, truncated } => {
+                assert lines.len() == 2u64
+                assert !textprev_has_color(lines)
+                assert textprev_all_text(lines) == "# Title\n*x*"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+/// A process layer that answers every run the way the machine answers a highlighter that
+/// outlived its budget (`TimedOut`), so the hang fallback is tested without waiting ten seconds.
+priv layer textprev_test_HangProcess: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = cmd
+        fail std.sys.io(std.sys.IoKind.TimedOut, "highlighter")
+    }
+
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+
+    fn pid() -> u32 { 2u32 }
+
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        let _ = pid
+        let _ = sig
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+
+    fn ignore_sigpipe() { () }
+
+    fn exit(code: u8) {
+        let _ = code
+        ()
+    }
+}
+
+test "a highlighter that hangs falls back to plain text" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, textprev_test_HangProcess } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-hang")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "slow.py")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("def f():\n    return 1\n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, .. } => {
+                assert !textprev_has_color(lines)
+                assert textprev_all_text(lines) == "def f():\n    return 1"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "a path starting with a dash reaches the highlighter as an argument" {
+    provide { std.sys.Host } {
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-dash")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let path: str = std.r#test.TempDir.join(td, "-C.json")?
+        std.sys.Fs.write(path.clone(), std.bytes.of_str("{\"a\": 1}\n"))?
+        let preview: Preview = text_preview(path, 80u16, 10u16)?
+        match preview {
+            .Text { lines, .. } => {
+                assert textprev_all_text(lines).contains("\"a\"")
+                assert textprev_has_color(lines)
+            },
+            _ => assert false,
+        }
+    }
+}

@@ -6,8 +6,12 @@ pub enum Tool { Bjq, Bmd, Bbat, Bat, Plain }
 
 /// JSON larger than this is handed to bbat instead of bjq.
 const JSON_LIMIT: u64 = 2_097_152
-/// At most this much of the source file is read for a text preview.
-const READ_LIMIT: u64 = 2_097_153
+/// At most this much of the source file is read for a text preview. Larger files are never read whole.
+const READ_LIMIT: u64 = 524_288
+/// The first this many bytes decide whether a file is binary.
+const SNIFF_LIMIT: u64 = 8_192
+/// Tool output is numbers below this; larger SGR parameters are capped, not accumulated.
+const PARAM_CAP: u64 = 100_000_000
 /// At most this much tool output is parsed and kept.
 const OUT_LIMIT: u64 = 524_288
 /// A highlighter that runs longer than this is stopped and replaced by plain text.
@@ -28,29 +32,32 @@ const ANSI_RGB: [u32; 16] = [
 ]
 
 pub fn text_preview(path: str, cols: u16, rows: u16) -> Preview needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, READ_LIMIT)?
+    let head: (std.bytes.Bytes, u64) = textprev_head(path)?
+    let raw: std.bytes.Bytes = head.0
+    let size: u64 = head.1
     let src: [u8] = raw.view_of()
-    if is_binary(src) {
-        return Preview.Message { text: binary_note(path, raw.len()) }
+    if textprev_is_binary(src) {
+        return Preview.Message { text: binary_note(path, size) }
     }
-    let tool: Tool = pick_tool(leaf_name(path), raw.len())
+    let tool: Tool = textprev_source_tool(path, src, size)
     let out: std.bytes.Bytes = if tool is .Plain {
-        copy_bytes(src)
+        textprev_copy(src)
     } else {
-        match run_tool(tool, path, cols, rows) {
+        match textprev_run(tool, path, cols, rows) {
             .Some(text) => bytes_of(text),
-            .None => copy_bytes(src),
+            .None => textprev_copy(src),
         }
     }
     let cut: u64 = output_cut(out.view_of())
     let lines: Vec<Vec<Span>> = parse_sgr(out.view_range(0, cut))
     let max_rows: u64 = if rows == 0u16 { 1u64 } else { rows.to_u64() }
-    let truncated: bool = lines.len() > max_rows || cut < out.len() || raw.len() == READ_LIMIT
+    let truncated: bool = lines.len() > max_rows || cut < out.len() || size > raw.len()
     let shown: Vec<Vec<Span>> = if lines.len() > max_rows { lines.slice(0, max_rows) } else { lines }
     Preview.Text { lines: shown, truncated }
 }
 
-/// Splits coloured terminal output into styled lines. Every other escape code is removed.
+/// Splits coloured terminal output into styled lines. Every other escape code is removed,
+/// C1 controls are removed, and tabs expand to the next multiple of eight columns.
 pub fn parse_sgr(bytes: [u8]) -> Vec<Vec<Span>> {
     let lines: Vec<Vec<Span>> = Vec.new<Vec<Span>>()
     let line: Vec<Span> = Vec.new<Span>()
@@ -58,42 +65,60 @@ pub fn parse_sgr(bytes: [u8]) -> Vec<Vec<Span>> {
     let fg: u32 = 0u32
     let bold: bool = false
     let italic: bool = false
+    let col: u64 = 0u64
     let i: u64 = 0u64
     let n: u64 = bytes.len()
     while i < n {
         let b: u8 = bytes[i]
-        if b == 0x1bu8 {
-            let next: u8 = if i + 1 < n { bytes[i + 1] } else { 0u8 }
-            if next == 0x5bu8 {
-                match sgr_final(bytes, i + 2) {
-                    .Some(end) => {
+        let next: u8 = if i + 1 < n { bytes[i + 1] } else { 0u8 }
+        if (b == 0x1bu8 && next == 0x5bu8) || (b == 0xc2u8 && next == 0x9bu8) {
+            match sgr_final(bytes, i + 2) {
+                .Some(end) => {
+                    if bytes[end] == 0x6du8 {
                         let params: Vec<u64> = Vec.new<u64>()
                         read_params(bytes, i + 2, end, mut params)
                         flush_run(mut cur, fg, bold, italic, mut line)
                         apply_sgr(params, mut fg, mut bold, mut italic)
-                        i = end + 1
-                    },
-                    .None => i += 1,
-                }
-            } else if next == 0x5du8 || next == 0x50u8 || next == 0x58u8 || next == 0x5eu8 || next == 0x5fu8 {
+                    }
+                    i = end + 1
+                },
+                .None => i = textprev_csi_skip(bytes, i + 2),
+            }
+        } else if b == 0x1bu8 {
+            if next == 0x5du8 || next == 0x50u8 || next == 0x58u8 || next == 0x5eu8 || next == 0x5fu8 {
                 i = string_end(bytes, i + 2)
             } else if next >= 0x20u8 && next <= 0x2fu8 {
                 i = std.num.min(i + 3, n)
             } else {
                 i = std.num.min(i + 2, n)
             }
+        } else if b == 0xc2u8 && next >= 0x80u8 && next <= 0x9fu8 {
+            if next == 0x90u8 || next == 0x98u8 || next == 0x9du8 || next == 0x9eu8 || next == 0x9fu8 {
+                i = string_end(bytes, i + 2)
+            } else {
+                i += 2
+            }
         } else if b == 0x0au8 {
             flush_run(mut cur, fg, bold, italic, mut line)
             let done: Vec<Span> = line
             lines.push(move done)
             line = Vec.new<Span>()
+            col = 0u64
             i += 1
-        } else if b == 0x0du8 {
+        } else if b == 0x09u8 {
+            let stop: u64 = 8u64 - col % 8u64
+            let s: u64 = 0u64
+            while s < stop {
+                cur.push_byte(0x20u8)
+                s += 1u64
+            }
+            col += stop
             i += 1
-        } else if b < 0x20u8 || b == 0x7fu8 {
+        } else if b == 0x0du8 || b < 0x20u8 || b == 0x7fu8 {
             i += 1
         } else {
             cur.push_byte(b)
+            if b < 0x80u8 || b >= 0xc0u8 { col += 1u64 }
             i += 1
         }
     }
@@ -106,7 +131,7 @@ pub fn parse_sgr(bytes: [u8]) -> Vec<Vec<Span>> {
 
 pub fn pick_tool(name: str, size: u64) -> Tool {
     if list_has(BBAT_NAMES, name) { return .Bbat }
-    let ext: str = extension(name)
+    let ext: str = textprev_ext(name)
     if ext.len() == 0 { return .Plain }
     if list_has(JSON_EXTS, ext) {
         return if size <= JSON_LIMIT { .Bjq } else { .Bbat }
@@ -127,7 +152,7 @@ priv fn list_has(list: str, key: str) -> bool {
 }
 
 /// The bytes after the last `.` of `name`, or empty.
-priv fn extension(name: str) -> str {
+priv fn textprev_ext(name: str) -> str {
     let i: u64 = name.len()
     while i > 0 {
         i -= 1
@@ -150,13 +175,62 @@ priv fn leaf_name(path: str) -> str {
     path.clone()
 }
 
-/// A binary file (a NUL or bytes that are not UTF-8) shows its type and size instead of text.
-priv fn is_binary(bytes: [u8]) -> bool {
-    !std.bytes.is_valid_utf8(bytes) || std.bytes.find_byte_opt(bytes, 0u8) is .Some(_)
+/// A file with a NUL in its first bytes, or text that is not UTF-8 there, is binary.
+/// Only the first `SNIFF_LIMIT` bytes are checked; a multi-byte character cut by that window is allowed.
+priv fn textprev_is_binary(bytes: [u8]) -> bool {
+    let n: u64 = if bytes.len() < SNIFF_LIMIT { bytes.len() } else { SNIFF_LIMIT }
+    let i: u64 = 0u64
+    while i < n {
+        if bytes[i] == 0u8 { return true }
+        i += 1u64
+    }
+    let back: u64 = 0u64
+    while back < 4u64 && back <= n {
+        if std.bytes.is_valid_utf8_range(bytes, 0u64, n - back) { return false }
+        back += 1u64
+    }
+    true
+}
+
+/// Reads only the first `READ_LIMIT` bytes of a regular file, and returns them with the file's full size.
+priv fn textprev_head(path: str) -> (std.bytes.Bytes, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)?
+    } catch {
+        e => fail e.with_path(path),
+    };
+    defer std.sys.Fs.close_quiet(move fd);
+    let st: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
+    if !(st.kind is std.sys.FileKind.File) {
+        fail std.sys.io(std.sys.IoKind.Invalid, "")
+    }
+    let want: u64 = if st.len < READ_LIMIT { st.len } else { READ_LIMIT }
+    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(want)
+    std.sys.Fs.read_at(fd, 0u64, want, mut head)?
+    (head, st.len)
+}
+
+/// The highlighter for a file. Tools read the whole file themselves, so a file over the JSON limit stays plain.
+/// A file with no known type but a `#!` line goes to `bat`.
+priv fn textprev_source_tool(path: str, src: [u8], size: u64) -> Tool {
+    if size > JSON_LIMIT { return .Plain }
+    let tool: Tool = pick_tool(leaf_name(path), size)
+    if tool is .Plain && src.len() >= 2 && src[0] == 0x23u8 && src[1] == 0x21u8 { return .Bat }
+    tool
+}
+
+/// Index just past the parameter and intermediate bytes of a CSI that never got a final byte.
+priv fn textprev_csi_skip(bytes: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    let n: u64 = bytes.len()
+    while i < n && bytes[i] >= 0x20u8 && bytes[i] <= 0x3fu8 {
+        i += 1u64
+    }
+    i
 }
 
 priv fn binary_note(path: str, len: u64) -> str {
-    let ext: str = extension(leaf_name(path))
+    let ext: str = textprev_ext(leaf_name(path))
     let kind: str = if ext.len() == 0 { "file" } else { ext }
     "binary ${kind}, ${len} bytes"
 }
@@ -173,7 +247,7 @@ priv fn output_cut(bytes: [u8]) -> u64 {
     OUT_LIMIT
 }
 
-priv fn copy_bytes(bytes: [u8]) -> std.bytes.Bytes {
+priv fn textprev_copy(bytes: [u8]) -> std.bytes.Bytes {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
     out.push_bytes(bytes)
     out
@@ -187,7 +261,7 @@ priv fn bytes_of(text: str) -> std.bytes.Bytes {
 
 /// Runs the chosen highlighter. A missing tool, a non-zero exit or a timeout answers `None`
 /// so the caller can show plain text.
-priv fn run_tool(tool: Tool, path: str, cols: u16, rows: u16) -> Option<str> needs { std.sys.Process } {
+priv fn textprev_run(tool: Tool, path: str, cols: u16, rows: u16) -> Option<str> needs { std.sys.Process } {
     let program: str = match tool {
         .Bjq => "bjq",
         .Bmd => "bmd",
@@ -259,6 +333,7 @@ priv fn string_end(bytes: [u8], from: u64) -> u64 {
         let b: u8 = bytes[i]
         if b == 0x07u8 { return i + 1 }
         if b == 0x1bu8 { return std.num.min(i + 2, n) }
+        if b == 0xc2u8 && i + 1 < n && bytes[i + 1] == 0x9cu8 { return i + 2 }
         i += 1
     }
     n
@@ -281,7 +356,9 @@ priv fn read_params(bytes: [u8], from: u64, to: u64, mut params: Vec<u64>) {
         } else {
             let b: u8 = bytes[i]
             if b >= 0x30u8 && b <= 0x39u8 {
-                value = value * 10u64 + (b - 0x30u8).to_u64()
+                if value < PARAM_CAP {
+                    value = value * 10u64 + (b - 0x30u8).to_u64()
+                }
                 has_digits = true
             }
         }

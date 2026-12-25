@@ -311,9 +311,20 @@ Each file is new, so there is no stub. Each worker makes the file and its `_test
 - Newest request first, then folders, then neighbours. A stale request is dropped before it starts if possible, and never delivered. The same path is not loaded twice at once. At most 5 finished previews are kept, and dropped when the file's date changes.
 - Tests (12): 50 fast requests deliver only the last; each preview type; close with work waiting returns.
 
-**`tui-app`** (after the two above): `app/tui/main.blood`, `app/tui/cli.blood`. Own loop with `rt.poll_host`, `rt.paint_with_canvas`, `rt.commit`, `rt.flush`, then image bytes through `Host.write`. Call `rt.set_theme(tui.Theme {})`: the default theme paints a dark background over the wallpaper. For `$EDITOR` and shell commands: close the host, run the child, open a fresh host and `Runtime`. Flags: `[PATH]`, `--selectfile`, `--choosefile`, `--choosedir`, `--cmd`, `--gui`, `--check-config`, `--list --json`, `--help`, `--version`. Tests (12). Commit `feat(tui): add rb`.
+**`tui-app`**: the terminal app you can run. Files `app/tui/app.blood`, `app/tui/main.blood`. Commit `feat(tui): run the terminal app`.
+- `app.blood` holds all state in `pub struct App` and all decisions, and reads no terminal: `app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect>`, `app_loaded(mut a: App, move r: bangercore.Loaded)`, `app_macros(a: App) -> bangercore.Macros`. `main.blood` holds the loop and runs the effects.
+- Loop: `rt.poll_host`, `rt.paint_with_canvas`, `rt.commit`, `rt.flush`, then image bytes through `Host.write`. It sleeps when nothing happens and never redraws an unchanged screen. `rt.set_theme(tui.Theme {})`: the default theme paints a dark background over the wallpaper. Two or more `Loader.work` tasks; the loop never reads the disk itself.
+- For `$EDITOR` and shell commands: close the host, run the child, open a fresh host and `Runtime`. The terminal is restored on every exit, also on a failure or a signal.
+- Effects done here: `Redraw`, `Quit`, `Load`, `Shell`, `Console`, `Run` (in the background, one at a time, errors shown), `Notify`, `Source`, `SetSetting`, `Confirm` (y/N, any other key is no). `Open` runs `$EDITOR` for text and `xdg-open` for the rest until `launch-plan` is wired. Anything else shows `not wired yet: NAME`.
+- Flags from `cli.blood`: all of them, with `--gui` starting `banger-gui`. `--list` and `--check-config` print and stop without a terminal. No terminal on standard input or output gives one clear line and exit 2.
+- Tests (16) for `app.blood`, and one real run in a private `tmux` (`tmux -L banger-test-PID -f /dev/null`) with a generated folder and `HOME` in a TempDir.
 
-**`gui-app`** (after the first two): `app/gui/main.blood`, `app/gui/theme.blood`. `ui.app.Runner` window, keys through the same `KeyMap` and `dispatch`, `--headless-render OUT.png`. Shell commands open in `kitty`. Tests (8). Commit `feat(gui): add banger-gui`.
+**`tui-wire`** (after `tui-app` and wave 3a): connect search, opening, tags, history, bookmarks, bulk rename, pager, hints and tasks. Files `app/tui/app.blood`, `app/tui/main.blood`. Commit `feat(tui): connect every command`. Tests (16).
+
+**`gui-app`**: the window you can run. Files `app/gui/app.blood`, `app/gui/main.blood`, `app/gui/theme.blood`. Commit `feat(gui): run the window`.
+- `ui.app.Runner` window: sidebar, the chosen view (columns, list, grid), inspector. Keys go through the same `KeyMap` and `dispatch`. State and decisions in `app.blood`, tested without a window. `--headless-render OUT.png [PATH]` draws one frame to a file, without a display.
+- The same effects as `tui-app`. Shell commands and `$EDITOR` open in `kitty`. Images decode in the background and only for visible tiles.
+- Tests (12).
 
 ### Wave 4: prove and ship
 
@@ -330,7 +341,7 @@ Each file is new, so there is no stub. Each worker makes the file and its `_test
 | 0 | `bootstrap`, `skill-draft` | Claude alone | plan approved |
 | 1 | 10 core cards | 3 as a prompt trial (`icon-map`, `key-engine`, `text-preview`), then 10 | contract committed |
 | 2 | 9 cards | fills free slots, up to 10 | same contract, so no wait for wave 1 to finish |
-| 3 | `command-dispatch`, `preview-loader`, then `tui-app`, `gui-app` | 2, then 2 | waves 1 and 2 merged |
+| 3 | `command-dispatch`, `preview-loader`, then `tui-app`, `gui-app`, then `tui-wire` | 2, 2, 1 | waves 1 and 2 merged |
 | 4 | `bench`, `install-docs`, `key-parity` | 2 plus Claude | both apps run |
 
 Nineteen independent cards make 10 workers faster than 5: no card in waves 1 and 2 waits for another.
@@ -420,25 +431,11 @@ Adopt **latency budget** first: it turns "nice and fast" into something the swar
 
 ## Progress
 
-- [ ] Wave 0: `bootstrap`, `skill-draft`
-- [ ] Wave 1: `rc-config`, `key-engine`, `command-parser`, `dir-listing`, `browser-state`, `file-ops`, `icon-map`, `opener-rules`, `thumb-store`, `text-preview`
-- [ ] Wave 2: `places`, `console-line`, `kitty-images`, `tui-view`, `gui-images`, `gui-sidebar`, `gui-columns`, `gui-grid`, `gui-inspector`
-- [ ] Wave 3: `command-dispatch`, `preview-loader`, `tui-app`, `gui-app`
+- [x] Wave 0: `bootstrap`, `skill-draft`
+- [x] Wave 1: `rc-config`, `key-engine`, `command-parser`, `dir-listing`, `browser-state`, `file-ops`, `icon-map`, `opener-rules`, `thumb-store`, `text-preview`
+- [x] Wave 2: `places`, `console-line`, `kitty-images`, `tui-view`, `gui-images`, `gui-sidebar`, `gui-columns`, `gui-grid`, `gui-inspector`
+- [x] Wave 3: `command-dispatch`, `preview-loader`, `cli-args`
+- [ ] Wave 3a: `search-rules`, `launch-plan`, `user-data`, `bulk-rename`, `gui-chrome`, `tui-overlays`, `make-fixtures`
+- [ ] Apps: `tui-app`, `gui-app`, `tui-wire`
 - [ ] Wave 4: `bench`, `install-docs`, `key-parity`, `blood-tui` tested and admitted
 
-### State on 2026-12-24 18:00 (stopped by Kevin)
-
-Merged: `places`, `console-line`, `command-parser`, `kitty-images`. The rest of wave 1 is on `banger-CARD` branches, unmerged. No retry below has landed.
-
-| Card | Left to do |
-|---|---|
-| `icon-map`, `key-engine`, `rc-config` | Last commit is unchecked: run the done-check, then merge |
-| `opener-rules` | Retry done and passed its own check: read the diff, then merge |
-| `browser-state` | Selection is per folder; visual range counts live and `uV` unmarks; end visual mode on every folder or tab change (crash); `leave` selects the child; `move_to` keeps `top`, views call `scroll_top`; reload keeps `top` and drops marks of missing files |
-| `file-ops` | `overwrite` fails when the target is missing; use `lstat`, not `exists`; keep dates and modes (`cp -a --attributes-only -T`); temp files 0600; `sync -f` before removing a source; copy-and-remove only on EXDEV; short temp names |
-| `dir-listing` | Size and all dates: largest or newest first; atime and random sorts; never open link targets; one bad entry must not fail the folder; `hidden_re` alone decides; `2 K`, `1.5 K`, `100 K` |
-| `thumb-store` | `png_text_int` crashes on non-digits; HEIC, video, PDF missing; test rotation; shrink before turning; symlinks use the target's date |
-| `text-preview` | Files over 2 MiB fail; tabs are dropped; long numbers in escape codes crash; `#!` files use `bat` |
-
-Bootstrap gaps: `tests/fixtures/` and `bmd` in `~/.local/bin`.
-For `command-dispatch`: `console_NAME ARGS` goes to `Console.apply` as `NAME ARGS`; also `taskview_NAME`, `bulkrename_or_rename`; `mark_files toggle=True` moves the cursor down one.

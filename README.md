@@ -1,29 +1,57 @@
 # [b]anger
 
 **A file manager inspired by [ranger](https://github.com/ranger/ranger), written in
-[Blood](https://github.com/anomalyco/blood).** Ranger's three columns and your own ranger
-keys in the terminal, plus the same folders in a window.
+[Blood](https://github.com/anomalyco/blood).**
 
-The name is **ranger** with its first letter swapped for the **b** of Blood: `[b]anger`. The
-command is `banger`.
+banger is for people who already move through folders with ranger's keys and want a native
+program that reads the same `rc.conf`. It keeps the three columns and your own binds in the
+terminal, and adds a window with folder columns and a photo grid for the work a terminal
+does badly.
+
+As a codebase, it shows how one tested core can drive two very different interfaces. Every
+command returns a list of effects instead of touching the disk, so the risky parts of a file
+manager (deleting, renaming, permissions, strange file names) are tested without risking a
+real file. The core and both interfaces have over 600 tests.
 
 > **Status: in progress, not usable yet.** The shared parts are built and tested. The two
 > programs, `banger` and `banger-gui`, are still being put together, so for now they only
-> print a message and stop. Everything below describes version 0.1.0 as planned.
+> print a message and stop. The rest of this page describes version 0.1.0 as planned.
+> Screenshots will follow when there is a real program to show.
 
-banger is a separate project, not made or endorsed by the ranger team. It shares no code
-with ranger: its behavior was taken from the manual and from watching ranger run.
+The name is **ranger** with its first letter swapped for the **b** of Blood: `[b]anger`. The
+command is `banger`. This is a separate project, not made or endorsed by the ranger team. It
+shares no code with ranger: its behavior was taken from the manual and from watching ranger
+run.
 
-## What it is
+[Tech stack](#tech-stack-and-why-chosen) · [How it fits together](#how-it-fits-together) ·
+[Install](#install) · [First run](#first-run) · [Options](#options) ·
+[Differences from ranger](#what-differs-from-ranger) · [Limits](#known-limits) ·
+[Checks](#checks)
 
-- `banger`: a terminal file manager. The screen has a title line, three
-  columns (parent folder, current folder, preview), then a status line. It
-  uses your terminal's own colors, so your theme still applies.
-- `banger-gui`: the same program in a window, with a favorites sidebar,
-  folder columns, and a grid of folder pictures.
-- Keys, aliases and settings come from your own ranger config at
-  `~/.config/ranger/rc.conf`, so the keys you already know keep working.
-  Any line banger cannot run is reported, not guessed at.
+## Tech Stack And Why Chosen
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | Blood 0.0.22 | Compiles to a native program. Functions declare whether they touch files or start programs, so the compiler shows which code can change your disk. |
+| Terminal | Blood's own `tui` package | Draws the screen without another runtime, and can be tested without a terminal. |
+| Images in the terminal | kitty's graphics protocol | Shows real pictures. kitty reads PNG files by path, so banger does not decode them. |
+| Window | Blood's own `ui` package | Same language and same core as the terminal version. |
+| Settings | Your ranger `rc.conf` | No second config to learn or keep in step. |
+| Previews | Small outside tools, all optional | `ffmpeg`, `pdftoppm` and others already do this well. A missing tool costs one kind of preview, not the program. |
+| Scripts | Bash | Building, checking and installing need nothing else. |
+
+## How it fits together
+
+| Folder | What it holds |
+|---|---|
+| [`core/`](core) | Everything both programs share: config, keys, commands, listings, file changes, previews. No drawing code. |
+| [`app/tui/`](app/tui) | `banger`: a title line, three columns (parent, current folder, preview) and a status line, in your terminal's own colors. |
+| [`app/gui/`](app/gui) | `banger-gui`: favorites sidebar, folder columns, list and photo grid. |
+| [`scripts/`](scripts) | Build, checks, test folders and the installer. |
+
+Config lines that banger cannot run are reported, not guessed at. The behavior it aims for is
+written down in [docs/ranger-behavior.md](docs/ranger-behavior.md), and the build plan is in
+[plans/banger.md](plans/banger.md).
 
 ## Install
 
@@ -31,16 +59,17 @@ You need Blood 0.0.22 on your `PATH`, and Clang 19 or later to build with.
 The build uses this repo's own `scripts/cc`; set `BANGER_CLANG` to pick a
 different Clang.
 
-From this folder:
-
 ```sh
+git clone https://github.com/Kevin-Mok/banger.git
+cd banger
 git clone --depth 1 -b v0.0.22 https://github.com/anomalyco/blood.git .ref/blood
 scripts/install
 ```
 
-The first line fetches the Blood packages the build uses. The second builds both release binaries and copies them to `~/.local/bin`, with a
-desktop file in `~/.local/share/applications`. It never uses `sudo`. It does
-not touch your `r` or `ranger` aliases, your ranger keys, or your i3 config.
+The second clone fetches the Blood packages the build uses. `scripts/install` builds both
+programs and copies them to `~/.local/bin`, with a desktop file in
+`~/.local/share/applications`. It never uses `sudo`. It does not touch
+your shell aliases, your ranger config, or your window manager config.
 
 - `--prefix DIR` installs somewhere else, for example `--prefix /tmp/try`.
 - `--dry-run` prints what it would do, without building or writing.
@@ -92,9 +121,10 @@ usage: banger [OPTIONS] [PATH]
   and always asks first.
 - `eval` runs only the known patterns. Every other line is listed by
   `banger --check-config` instead of being run.
+- `search_next order=size` and the other `order=` forms are not supported yet.
 - There is a window version. Ranger has none.
 - Everything else aims to behave like ranger: the same keys, the same names
-  when pasting, the same delete questions, the same sizes.
+  when pasting, the same sizes.
 
 The details are in [docs/ranger-behavior.md](docs/ranger-behavior.md).
 
@@ -109,8 +139,9 @@ None of these are required. Each one adds one kind of preview or one action:
 | `bjq` | colored JSON previews |
 | `ffmpeg` | video previews, from one frame |
 | `pdftoppm` | PDF previews, first page |
-| `bsdtar` | archive listings |
-| `xclip` | copying names and paths to the clipboard |
+| `heif-convert` | HEIC photo previews |
+| `bsdtar` | archive listings, packing and unpacking |
+| `xclip` or `xsel` | copying names and paths to the clipboard |
 
 Without a tool, banger shows plain text or a short message instead.
 

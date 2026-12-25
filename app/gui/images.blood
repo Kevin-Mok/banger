@@ -96,6 +96,12 @@ pub fn ImagePool.want(mut p: ImagePool, paths: [str], edge: u32) {
             p.slots[i].rgba = Vec.new()
         }
     }
+    // Forget paths that hold no texture and are not wanted, so the list stays short in large folders.
+    let kept: Vec<PoolSlot> = Vec.new()
+    for s in move std.mem.take(mut p.slots) {
+        if !s.img.is_none() || p.pool_is_wanted(s.path) { kept.push(move s) }
+    }
+    p.slots = kept
 }
 
 pub fn ImagePool.get(p: ImagePool, path: str) -> Option<ui.ImageId> {

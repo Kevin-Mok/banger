@@ -156,3 +156,12 @@ test "pump with budget two uploads only two waiting images" {
         assert pool_test_names(p.next(20)) == "i,j"
     }
 }
+
+test "paths without a texture are forgotten once unwanted" {
+    let p = ImagePool.new()
+    for i in 0..50 {
+        p.want(["/a${i}"], 256)
+        let _ = p.next(1)
+    }
+    assert p.slots.len() == 1
+}

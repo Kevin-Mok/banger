@@ -13,6 +13,8 @@ pub struct Chrome {
     message: str = ""
     bad: bool = false
     progress: Option<bangercore.Progress> = .None
+    /// Use Nerd Font private-use glyphs instead of the standard Unicode symbols.
+    nerd: bool = false
 }
 
 /// Wide enough for the parent column and the current column; below this the screen says so.
@@ -28,21 +30,28 @@ pub fn draw(b: bangercore.Browser, p: bangercore.Preview, c: Chrome, mut v: tui.
     let (parent_w, current_w, preview_w) = view_columns(cols)
     let body_h = rows - 2u16
     let here = view_here(b)
+    // Wide screens put the preview beside the columns. Narrow ones give the two columns the
+    // top half and the preview the bottom half, which is easier to read on a phone.
+    let top_h = if preview_w == 0u16 { body_h / 2u16 } else { body_h }
+    let preview_h = body_h - top_h
     v.col(width: .Fill, height: .Fill) { v =>
         v.text_untrusted(view_title(b, c), width: .Fill, height: .fixed(1), cut: .Right, bold: true)
         v.col(width: .Fill, height: .fixed(body_h)) { v =>
-            v.row(width: .Fill, height: .Fill) { v =>
+            v.row(width: .Fill, height: .fixed(top_h)) { v =>
                 v.col(width: .fixed(parent_w), height: .Fill) { v =>
-                    view_column(mut v, b, view_parent(here), body_h, false, false)
+                    view_column(mut v, b, view_parent(here), top_h, false, false, c.nerd)
                 }
                 v.col(width: .fixed(current_w), height: .Fill) { v =>
-                    view_column(mut v, b, here, body_h, true, true)
+                    view_column(mut v, b, here, top_h, true, true, c.nerd)
                 }
                 if preview_w > 0u16 {
                     v.col(width: .fixed(preview_w), height: .Fill) { v =>
-                        view_preview(mut v, p, body_h)
+                        view_preview(mut v, p, top_h, c.nerd)
                     }
                 }
+            }
+            if preview_w == 0u16 && preview_h > 0u16 {
+                view_preview(mut v, p, preview_h, c.nerd)
             }
         }
         match c.console {
@@ -64,10 +73,12 @@ pub fn preview_area(cols: u16, rows: u16) -> ui.tokens.Area {
         return ui.tokens.Area.zero()
     }
     let (parent_w, current_w, preview_w) = view_columns(cols)
-    if preview_w == 0u16 {
-        return ui.tokens.Area.zero()
+    if preview_w > 0u16 {
+        return ui.tokens.Area { x: parent_w + current_w, y: 1u16, w: preview_w, h: rows - 2u16 }
     }
-    ui.tokens.Area { x: parent_w + current_w, y: 1u16, w: preview_w, h: rows - 2u16 }
+    let body_h = rows - 2u16
+    let top_h = body_h / 2u16
+    ui.tokens.Area { x: 0u16, y: 1u16 + top_h, w: cols, h: body_h - top_h }
 }
 
 /// Widths of `(parent, current, preview)` in cells. The preview takes the last 4 of 8
@@ -87,7 +98,7 @@ priv fn view_columns(cols: u16) -> (u16, u16, u16) {
 }
 
 /// Draws one column: its error, its empty or loading notice, or the rows the screen holds.
-priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, height: u16, current: bool, gap: bool) {
+priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, height: u16, current: bool, gap: bool, nerd: bool) {
     match b.columns.get_view(path) {
         .None => ()
         .Some(col) => {
@@ -107,14 +118,14 @@ priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, heig
             let first = bangercore.scroll_top(col.cursor, col.top, len, height.to_u64())
             let end = if first + height.to_u64() > len { len } else { first + height.to_u64() }
             for idx in first..end {
-                view_row(mut v, b, col, idx, current, gap)
+                view_row(mut v, b, col, idx, current, gap, nerd)
             }
         }
     }
 }
 
 /// Draws one visible row: icon, tag, name, size and the gap before the preview.
-priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Column, idx: u64, current: bool, gap: bool) {
+priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Column, idx: u64, current: bool, gap: bool, nerd: bool) {
     let kind = col.entries[idx].kind
     let dir = col.entries[idx].is_dir()
     let in_visual = current && view_in_visual(b.visual, col.cursor, idx)
@@ -127,7 +138,7 @@ priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Co
     let bold = dir
     let dim = in_visual && b.visual_reverse
     v.row(width: .Fill, height: .fixed(1)) { v =>
-        let icon = bangercore.icon_for(col.entries[idx].name, kind)
+        let icon = if nerd { bangercore.icon_for(col.entries[idx].name, kind) } else { bangercore.icon_symbol(col.entries[idx].name, kind) }
         if icon.glyph != 0u32 {
             v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
         }
@@ -146,7 +157,7 @@ priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Co
 
 /// Draws the preview column. An image keeps the whole area blank so the kitty bytes that
 /// `preview_area` places stay visible.
-priv fn view_preview(mut v: tui.View<Msg>, p: bangercore.Preview, height: u16) {
+priv fn view_preview(mut v: tui.View<Msg>, p: bangercore.Preview, height: u16, nerd: bool) {
     match p {
         bangercore.Preview.Empty => ()
         bangercore.Preview.Message { text, .. } => v.text_untrusted(text, width: .Fill, height: .fixed(1), cut: .Right)
@@ -169,7 +180,7 @@ priv fn view_preview(mut v: tui.View<Msg>, p: bangercore.Preview, height: u16) {
             let shown = if entries.len() > height.to_u64() { height.to_u64() } else { entries.len() }
             for i in 0..shown {
                 v.row(width: .Fill, height: .fixed(1)) { v =>
-                    let icon = bangercore.icon_for(entries[i].name, entries[i].kind)
+                    let icon = if nerd { bangercore.icon_for(entries[i].name, entries[i].kind) } else { bangercore.icon_symbol(entries[i].name, entries[i].kind) }
                     if icon.glyph != 0u32 {
                         v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
                     }

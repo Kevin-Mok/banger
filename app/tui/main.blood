@@ -360,7 +360,7 @@ fn app_when(ns: i64) -> str needs { std.sys.Clock } {
 }
 
 /// The chrome line above the status: who we are, the console, hints and the message.
-fn app_chrome(a: App) -> Chrome needs { std.sys.Clock } {
+fn app_chrome(a: App) -> Chrome needs { std.sys.Clock, std.sys.Env } {
     let console: Option<bangercore.Console> = match a.console {
         .Some(c) => .Some(c.clone()),
         .None => .None,
@@ -379,6 +379,7 @@ fn app_chrome(a: App) -> Chrome needs { std.sys.Clock } {
         message: a.message.clone()
         bad: a.bad
         progress: app_progress(a),
+        nerd: app_env("BANGER_ICONS", "") == "nerd",
     }
 }
 

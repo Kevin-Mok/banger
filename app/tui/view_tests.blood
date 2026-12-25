@@ -32,10 +32,14 @@ test "160 by 45 draws parent, current and preview side by side" {
     assert row.contains("x.txt") && row.contains("hello there")
 }
 
-test "70 wide draws two columns and no preview" {
+test "70 wide draws two columns over a bottom preview" {
     let app = screen(70, 24, browser([file("x.txt")], 0), text_preview("hello there"))
     assert app.contains("x.txt")
-    assert !app.contains("hello there")
+    assert app.contains("hello there")
+    // 24 rows minus title and status is 22; the top half is 11 rows, so the preview starts at row 12.
+    assert app.row(1).contains("x.txt")
+    assert !app.row(1).contains("hello there")
+    assert app.row(12).contains("hello there")
 }
 
 test "20 by 5 says too small" {
@@ -112,10 +116,21 @@ test "preview_area matches the preview column at 160 by 45" {
     assert a.x == 80 && a.y == 1 && a.w == 80 && a.h == 43
 }
 
-test "preview_area is empty at 70 by 24 and 20 by 5" {
-    assert preview_area(70, 24).w == 0
+test "preview_area fills the bottom half at 70 by 24" {
+    let a = preview_area(70, 24)
+    assert a.x == 0 && a.y == 12 && a.w == 70 && a.h == 11
+}
+
+test "preview_area is empty at 20 by 5" {
     assert preview_area(20, 5).w == 0
     assert preview_area(20, 5).h == 0
+}
+
+test "45 by 30 keeps two columns on top and a preview below" {
+    let app = screen(45, 30, browser([file("x.txt")], 0), text_preview("hello there"))
+    assert app.contains("x.txt")
+    assert app.contains("hello there")
+    assert app.row(15).contains("hello there")
 }
 
 test "draw leaves the preview area blank for an image" {

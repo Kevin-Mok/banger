@@ -46,10 +46,11 @@ banger
 
 - No images. Termux is not Kitty, so PNG previews appear as a short text message. Text, JSON,
   Markdown and code previews still work.
-- Small screens. Below 100 columns banger drops the preview column and keeps the parent and current
-  folder. Landscape gives the current column more room.
-- Nerd Font icons need a font that has them. Without one, rename rows are still readable but icons
-  may show as boxes. There is no ASCII switch yet.
+- Small screens. Below 100 columns the parent and current columns take the top half and the
+  preview spans the bottom half. Landscape gives the columns and the preview more room.
+- Icons are standard Unicode symbols by default (`📁` folders, `📄` files, `📜` code), so they show
+  without a Nerd Font. `BANGER_ICONS=nerd` switches to Nerd Font glyphs; Termux then needs a Nerd
+  Font, or the icons appear as boxes.
 - banger clears the screen on entry. It used to rely on the terminal's alternate screen; Android
   terminal views that ignore that switch kept old shell text under the frame.
 

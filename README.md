@@ -79,7 +79,7 @@ scripts/bench --json
 | Folder | What it holds |
 |---|---|
 | [`core/`](core) | Everything both programs share: config, keys, commands, listings, file changes, previews. No drawing code. |
-| [`app/tui/`](app/tui) | `banger`: a title line, three columns (parent, current folder, preview) and a status line, in your terminal's own colors. |
+| [`app/tui/`](app/tui) | `banger`: a title line, parent and current columns, a preview, and a status line, in your terminal's own colors. On screens under 100 columns the two columns take the top half and the preview spans the bottom half. |
 | [`app/gui/`](app/gui) | `banger-gui`: favorites sidebar, folder columns, list and photo grid. |
 | [`scripts/`](scripts) | Build, checks, test folders and the installer. |
 
@@ -150,6 +150,9 @@ usage: banger [OPTIONS] [PATH]
   --                   end options, so PATH may start with a dash
 ```
 
+Environment: `BANGER_ICONS=nerd` switches from the default Unicode symbols to Nerd Font
+private-use glyphs.
+
 ## What differs from ranger
 
 - `:delete` moves the file to Trash with `gio trash`
@@ -185,7 +188,7 @@ Without a tool, banger shows plain text or a short message instead.
 ## Known limits
 
 - Images need kitty, and do not work inside tmux.
-- File icons need the font Hack Nerd Font Mono.
+- Icons default to standard Unicode symbols, so they show in Termux. Set `BANGER_ICONS=nerd` for Nerd Font icons; that needs the font Hack Nerd Font Mono.
 - In the window, the grid does not turn sideways phone photos upright yet.
 - No right-click menus in this version.
 - The window is tested on X11.

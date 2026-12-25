@@ -225,3 +225,42 @@ pub fn icon_for(name: str, kind: Kind) -> Icon {
     if ext == "" { return I_FILE }
     table_icon(EXT_TABLE, ext) ?? I_FILE
 }
+
+priv const S_FILE: Icon = Icon { glyph: 0x1f4c4u32, color: 0x01d4d4d4u32 }
+priv const S_FOLDER: Icon = Icon { glyph: 0x1f4c1u32, color: 0x016f9bd8u32 }
+priv const S_LINK: Icon = Icon { glyph: 0x1f517u32, color: 0x016f9bd8u32 }
+priv const S_BROKEN: Icon = Icon { glyph: 0x26d4u32, color: 0x01e06c75u32 }
+priv const S_IMAGE: Icon = Icon { glyph: 0x1f5bcu32, color: 0x01e0a526u32 }
+priv const S_VIDEO: Icon = Icon { glyph: 0x1f3acu32, color: 0x01b64f8au32 }
+priv const S_AUDIO: Icon = Icon { glyph: 0x1f3b5u32, color: 0x01e94b7au32 }
+priv const S_ARCHIVE: Icon = Icon { glyph: 0x1f4e6u32, color: 0x01d4a017u32 }
+priv const S_PDF: Icon = Icon { glyph: 0x1f4d5u32, color: 0x01e06c75u32 }
+priv const S_CODE: Icon = Icon { glyph: 0x1f4dcu32, color: 0x01a9b7c6u32 }
+
+/// A standard Unicode symbol for terminals without a Nerd Font. Emoji glyphs are chosen
+/// so Termux and other phone terminals draw a real symbol instead of a private-use box.
+pub fn icon_symbol(name: str, kind: Kind) -> Icon {
+    if kind is .LinkBroken { return S_BROKEN }
+    if kind is .LinkFile | .LinkDir { return S_LINK }
+    let lower: str = std.text.ascii_lower_str(name)
+    if kind is .Dir { return S_FOLDER }
+    let ext: str = icon_ext(lower)
+    if ext == "" { return S_FILE }
+    for e in ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "ico"] {
+        if ext == e { return S_IMAGE }
+    }
+    for e in ["mp4", "mkv", "webm", "mov", "avi", "m4v"] {
+        if ext == e { return S_VIDEO }
+    }
+    for e in ["mp3", "flac", "ogg", "wav", "m4a", "opus"] {
+        if ext == e { return S_AUDIO }
+    }
+    for e in ["zip", "tar", "gz", "bz2", "xz", "7z", "rar", "zst"] {
+        if ext == e { return S_ARCHIVE }
+    }
+    if ext == "pdf" { return S_PDF }
+    for e in ["rs", "py", "js", "ts", "go", "c", "h", "cpp", "blood", "sh", "fish", "lua", "rb", "java", "json", "toml", "yaml", "yml", "md"] {
+        if ext == e { return S_CODE }
+    }
+    S_FILE
+}

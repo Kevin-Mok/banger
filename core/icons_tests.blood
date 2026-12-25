@@ -63,3 +63,15 @@ test "every glyph is in a private-use area" {
     for pair in NAME_TABLE { assert test_pua(pair.1.glyph) }
     for pair in EXT_TABLE { assert test_pua(pair.1.glyph) }
 }
+
+test "symbol fallback is standard Unicode, not private use" {
+    assert !test_pua(icon_symbol("notes", .File).glyph)
+    assert !test_pua(icon_symbol("Documents", .Dir).glyph)
+    assert icon_symbol("Documents", .Dir).glyph != icon_symbol("notes", .File).glyph
+    assert icon_symbol("Documents", .LinkDir).glyph == icon_symbol("anything", .LinkFile).glyph
+    assert icon_symbol("gone", .LinkBroken).glyph != icon_symbol("Documents", .LinkDir).glyph
+    assert icon_symbol("photo.png", .File).glyph != icon_symbol("song.mp3", .File).glyph
+    assert icon_symbol("video.mp4", .File).glyph != icon_symbol("notes.txt", .File).glyph
+    assert icon_symbol("bundle.zip", .File).glyph != icon_symbol("notes.txt", .File).glyph
+    assert icon_symbol("report.pdf", .File).glyph != icon_symbol("notes.txt", .File).glyph
+}

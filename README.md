@@ -128,6 +128,9 @@ banger-gui PATH     # the window, from the desktop file or a shell
 `banger --check-config` prints how many key binds loaded and lists any config
 line it cannot run. It does not open anything.
 
+On a phone, run banger on the PC and connect from Termux over SSH. See
+[docs/termux.md](docs/termux.md) for the setup and the known limits.
+
 ## Options
 
 ```

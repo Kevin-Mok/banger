@@ -459,6 +459,10 @@ fn app_session(mut a: App, mut l: bangercore.Loader, job_shared: view std.sync.M
         app_print_err("banger: needs a terminal on standard input and output")
         return app_SessionEnd { code: 2i32, child: .None }
     }
+    // A full clear repairs terminals that ignore the alternate-screen switch, such as some
+    // Android terminal views. Without it those keep old shell text around the frame.
+    let clear = std.bytes.of_str("\x1b[2J\x1b[H")
+    let _ = h.write(clear.view_of())
     let ws = h.size()
     let cell = app_cell(ws)
     let mut_cols = ws.ws_col

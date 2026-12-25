@@ -1,0 +1,368 @@
+/// Ranger's `scout`: search, travel and filter.
+namespace bangercore
+
+/// The flags of `scout [-FLAGS...] [--] pattern`, plus the pattern.
+/// `-r` wins over `-g` when both are set. `-i` always ignores case; `-s` ignores it only
+/// when the pattern has no ASCII uppercase letter.
+@derive(Eq, Show)
+pub struct Scout {
+    auto_open: bool
+    open_on_enter: bool
+    filter: bool
+    glob: bool
+    ignore_case: bool
+    keep_open: bool
+    letters: bool
+    mark: bool
+    unmark: bool
+    permanent: bool
+    regex: bool
+    smart_case: bool
+    as_you_type: bool
+    invert: bool
+    pattern: str
+}
+
+/// What the app must do after a scout.
+/// `filter` is `Some(pattern)` when a filter must be applied and `.None` when it must be cleared.
+/// The app applies it with `scout_matches`, so glob, regex and invert keep working.
+@derive(Eq, Show)
+pub struct ScoutResult { filter: Option<str>, open: bool, close: bool, found: u64 }
+
+fn scout_default() -> Scout {
+    Scout {
+        auto_open: false, open_on_enter: false, filter: false, glob: false, ignore_case: false,
+        keep_open: false, letters: false, mark: false, unmark: false, permanent: false,
+        regex: false, smart_case: false, as_you_type: false, invert: false, pattern: "",
+    }
+}
+
+/// Parses the text after the command name. Leading flag words are read; the rest, spaces
+/// included, is the pattern. `--` ends the flags so a pattern may start with `-`.
+/// A word that is not a run of flag letters is the pattern, so `-zebra` searches for `-zebra`.
+pub fn parse_scout(rest: str) -> Scout {
+    let s = scout_default()
+    let n = rest.len()
+    let i: u64 = 0
+    let stop = false
+    while !stop && i < n {
+        while i < n && rest.byte(i) == ' ' { i = i + 1 }
+        if i >= n {
+            stop = true
+        } else if rest.byte(i) != '-' {
+            s.pattern = rest[i..n].clone()
+            stop = true
+        } else {
+            let end = scout_word_end(rest, i)
+            let token = rest[i..end].clone()
+            if token == "--" {
+                let start = end
+                while start < n && rest.byte(start) == ' ' { start = start + 1 }
+                s.pattern = rest[start..n].clone()
+                stop = true
+            } else if end > i + 1 && scout_all_flags(token) {
+                for k in 1..token.len() { scout_apply(mut s, token.byte(k)) }
+                i = end
+            } else {
+                s.pattern = rest[i..n].clone()
+                stop = true
+            }
+        }
+    }
+    s
+}
+
+fn scout_word_end(text: str, from: u64) -> u64 {
+    let j = from
+    while j < text.len() && text.byte(j) != ' ' { j = j + 1 }
+    j
+}
+
+fn scout_flag(c: u8) -> bool {
+    c == 'a' || c == 'e' || c == 'f' || c == 'g' || c == 'i' || c == 'k' || c == 'l'
+        || c == 'm' || c == 'M' || c == 'p' || c == 'r' || c == 's' || c == 't' || c == 'v'
+}
+
+fn scout_all_flags(token: str) -> bool {
+    let ok = true
+    for k in 1..token.len() {
+        if !scout_flag(token.byte(k)) { ok = false }
+    }
+    ok
+}
+
+fn scout_apply(mut s: Scout, c: u8) {
+    match c {
+        'a' => { s.auto_open = true }
+        'e' => { s.open_on_enter = true }
+        'f' => { s.filter = true }
+        'g' => { s.glob = true }
+        'i' => { s.ignore_case = true }
+        'k' => { s.keep_open = true }
+        'l' => { s.letters = true }
+        'm' => { s.mark = true }
+        'M' => { s.unmark = true }
+        'p' => { s.permanent = true }
+        'r' => { s.regex = true }
+        's' => { s.smart_case = true }
+        't' => { s.as_you_type = true }
+        'v' => { s.invert = true }
+        _ => {}
+    }
+}
+
+/// One `true` per name, in the same order.
+/// An empty pattern matches every name. With `invert` every result is flipped.
+/// A broken regular expression matches nothing and never crashes.
+pub fn scout_matches(s: Scout, names: Vec<str>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.new()
+    let ignore = scout_ignore(s)
+    if s.pattern.is_empty() {
+        let hit = !s.invert
+        for _k in 0..names.len() { out.push(hit) }
+        return out
+    }
+    if s.regex {
+        let built: Option<regex.Matcher> = try { Option.Some(regex.Matcher.compile(scout_regex_source(s, ignore), regex.CompileOptions {})?) } catch {
+            regex.Refused { .. } => Option.None,
+        }
+        match built {
+            .Some(m) => {
+                for i in 0..names.len() {
+                    let hit = regex.is_match(m, names[i].clone())
+                    out.push(if s.invert { !hit } else { hit })
+                }
+            }
+            .None => {
+                for _k in 0..names.len() { out.push(false) }
+            }
+        }
+        return out
+    }
+    if s.glob {
+        for i in 0..names.len() {
+            let hit = scout_glob_match(s.pattern, names[i].clone(), ignore)
+            out.push(if s.invert { !hit } else { hit })
+        }
+        return out
+    }
+    for i in 0..names.len() {
+        let hit = if s.letters { scout_letters(names[i].clone(), s.pattern, ignore) } else { scout_contains(names[i].clone(), s.pattern, ignore) }
+        out.push(if s.invert { !hit } else { hit })
+    }
+    out
+}
+
+/// Searches, moves the cursor and marks. Pure: no folder is listed and no file is opened.
+/// The cursor goes to the first match at or after it, or to the first match from the top
+/// while typing with `-t` so a refined pattern can move back up. On enter, `-m` marks and
+/// `-M` unmarks every match (unmark wins if both are set); visual mode ends first.
+/// `open` is set by `-e` on enter, or by `-a` when exactly one row matches. `close` is false
+/// while typing and stays false for a folder change with `-k`.
+pub fn run_scout(mut b: Browser, s: Scout, entered: bool) -> ScoutResult {
+    let here = b.here()
+    let names: Vec<str> = Vec.new()
+    let start: u64 = 0
+    match b.columns.get_view(here.clone()) {
+        .Some(c) => {
+            start = c.cursor
+            for e in c.entries { names.push(e.name.clone()) }
+        }
+        .None => {}
+    }
+    let hits = scout_matches(s, names)
+    let found = scout_count(hits)
+    let filtering = (s.filter && (s.as_you_type || entered)) || (s.permanent && entered)
+    let filter: Option<str> = if filtering && !s.pattern.is_empty() { .Some(s.pattern.clone()) } else { .None }
+    let from = if s.as_you_type { 0 } else { start }
+    if found > 0 {
+        match scout_first(hits, from) {
+            .Some(i) => b.move_to(i.to_i64())
+            .None => {}
+        }
+    }
+    if entered && (s.mark || s.unmark) {
+        if b.visual.is_some() { b.visual(false) }
+        for i in 0..hits.len() {
+            if hits[i] {
+                let path = std.path.join(here, names[i])
+                if s.unmark {
+                    let _ = b.marked.remove(path)
+                } else {
+                    let _ = b.marked.insert(path)
+                }
+            }
+        }
+    }
+    let now: u64 = 0
+    match b.columns.get_view(here.clone()) {
+        .Some(c) => { now = c.cursor }
+        .None => {}
+    }
+    let on_match = found > 0 && now < hits.len() && hits[now]
+    let open = on_match && ((s.open_on_enter && entered) || (s.auto_open && found == 1))
+    let dir_target = false
+    match b.selected() {
+        .Some(e) => { dir_target = e.is_dir() }
+        .None => {}
+    }
+    let close = if !(open || entered) { false } else { !(s.keep_open && dir_target) }
+    ScoutResult { filter: filter, open: open, close: close, found: found }
+}
+
+fn scout_count(hits: Vec<bool>) -> u64 {
+    let n = 0
+    for h in hits { if h { n = n + 1 } }
+    n
+}
+
+/// The first `true` at or after `from`.
+fn scout_first(hits: Vec<bool>, from: u64) -> Option<u64> {
+    if from >= hits.len() { return .None }
+    for i in from..hits.len() {
+        if hits[i] { return .Some(i) }
+    }
+    .None
+}
+
+fn scout_ignore(s: Scout) -> bool {
+    if s.ignore_case { true } else if s.smart_case { !scout_has_upper(s.pattern) } else { false }
+}
+
+fn scout_has_upper(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'A' && c <= 'Z' { return true }
+    }
+    false
+}
+
+fn scout_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+fn scout_eq(a: u8, b: u8, ignore: bool) -> bool {
+    if ignore { scout_lower(a) == scout_lower(b) } else { a == b }
+}
+
+/// Byte substring test, in the requested case mode.
+fn scout_contains(name: str, text: str, ignore: bool) -> bool {
+    if text.len() > name.len() { return false }
+    let found = false
+    let i: u64 = 0
+    while i + text.len() <= name.len() && !found {
+        let j: u64 = 0
+        let same = true
+        while j < text.len() {
+            if !scout_eq(name.byte(i + j), text.byte(j), ignore) { same = false }
+            j = j + 1
+        }
+        if same { found = true }
+        i = i + 1
+    }
+    found
+}
+
+/// Letter skipping: the pattern's bytes appear in order, not necessarily together.
+fn scout_letters(name: str, text: str, ignore: bool) -> bool {
+    let j: u64 = 0
+    for i in 0..name.len() {
+        if j < text.len() && scout_eq(name.byte(i), text.byte(j), ignore) { j = j + 1 }
+    }
+    j == text.len()
+}
+
+fn scout_regex_source(s: Scout, ignore: bool) -> str {
+    let out = if ignore { "(?i)" } else { "" }
+    out.push(s.pattern)
+    out
+}
+
+/// Fork-join glob matching. `*` is any run, `?` one byte, `[abc]` and `[!abc]` are classes.
+/// Byte-level, so `?` counts bytes rather than characters. An unterminated `[` is a literal.
+fn scout_glob_match(p: str, name: str, ignore: bool) -> bool {
+    let pi: u64 = 0
+    let ni: u64 = 0
+    let star: Option<u64> = .None
+    let resume: u64 = 0
+    while ni < name.len() {
+        let advanced = false
+        if pi < p.len() && p.byte(pi) == '*' {
+            star = .Some(pi)
+            pi = pi + 1
+            resume = ni
+            advanced = true
+        } else if pi < p.len() {
+            match scout_glob_step(p, pi, name, ni, ignore) {
+                .Some(next) => {
+                    pi = next
+                    ni = ni + 1
+                    advanced = true
+                }
+                .None => {}
+            }
+        }
+        if !advanced {
+            match star {
+                .Some(at) => {
+                    pi = at + 1
+                    resume = resume + 1
+                    ni = resume
+                }
+                .None => { return false }
+            }
+        }
+    }
+    while pi < p.len() && p.byte(pi) == '*' { pi = pi + 1 }
+    pi == p.len()
+}
+
+fn scout_glob_step(p: str, pi: u64, name: str, ni: u64, ignore: bool) -> Option<u64> {
+    let c = p.byte(pi)
+    if c == '?' { return .Some(pi + 1) }
+    if c == '[' {
+        match scout_class_end(p, pi) {
+            .Some(end) => {
+                return if scout_class_matches(p, pi, end, name.byte(ni), ignore) { .Some(end + 1) } else { .None }
+            }
+            .None => {}
+        }
+    }
+    if scout_eq(c, name.byte(ni), ignore) { .Some(pi + 1) } else { .None }
+}
+
+/// Index of the `]` that closes the class at `at`, or `.None` when it never closes.
+fn scout_class_end(p: str, at: u64) -> Option<u64> {
+    let j = at + 1
+    if j < p.len() && (p.byte(j) == '!' || p.byte(j) == '^') { j = j + 1 }
+    if j < p.len() && p.byte(j) == ']' { j = j + 1 }
+    while j < p.len() && p.byte(j) != ']' { j = j + 1 }
+    if j < p.len() { .Some(j) } else { .None }
+}
+
+fn scout_class_matches(p: str, at: u64, end: u64, c: u8, ignore: bool) -> bool {
+    let j = at + 1
+    let negate = false
+    if p.byte(j) == '!' || p.byte(j) == '^' {
+        negate = true
+        j = j + 1
+    }
+    if j < end && p.byte(j) == ']' {
+        if scout_eq(c, ']', ignore) { return !negate }
+        j = j + 1
+    }
+    let hit = false
+    while j < end {
+        if j + 2 < end && p.byte(j + 1) == '-' {
+            let cc = if ignore { scout_lower(c) } else { c }
+            let lo = if ignore { scout_lower(p.byte(j)) } else { p.byte(j) }
+            let hi = if ignore { scout_lower(p.byte(j + 2)) } else { p.byte(j + 2) }
+            if cc >= lo && cc <= hi { hit = true }
+            j = j + 3
+        } else {
+            if scout_eq(p.byte(j), c, ignore) { hit = true }
+            j = j + 1
+        }
+    }
+    if negate { !hit } else { hit }
+}

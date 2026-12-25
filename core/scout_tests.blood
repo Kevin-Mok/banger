@@ -1,0 +1,419 @@
+namespace bangercore
+
+fn scout_test_default() -> Scout {
+    Scout {
+        auto_open: false, open_on_enter: false, filter: false, glob: false, ignore_case: false,
+        keep_open: false, letters: false, mark: false, unmark: false, permanent: false,
+        regex: false, smart_case: false, as_you_type: false, invert: false, pattern: "",
+    }
+}
+
+fn scout_test_pat(pattern: str) -> Scout {
+    let s = scout_test_default()
+    s.pattern = pattern.clone()
+    s
+}
+
+fn scout_test_entries(names: Vec<str>, kind: Kind) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.new()
+    for i in 0..names.len() {
+        out.push(Entry { name: names[i].clone(), kind: kind })
+    }
+    out
+}
+
+fn scout_test_browser(entries: Vec<Entry>) -> Browser {
+    scout_test_browser_at(entries, 0)
+}
+
+fn scout_test_browser_at(entries: Vec<Entry>, cursor: u64) -> Browser {
+    let b = Browser.new("/w", ListOptions {})
+    b.columns.insert("/w", Column { path: "/w", entries: entries.clone(), cursor: cursor })
+    b
+}
+
+fn scout_test_cursor(b: Browser) -> str {
+    match b.selected() {
+        .Some(e) => e.name.clone(),
+        .None => "",
+    }
+}
+
+fn scout_test_filter(r: ScoutResult) -> str {
+    match r.filter {
+        .Some(f) => f.clone(),
+        .None => "",
+    }
+}
+
+fn scout_test_matched(s: Scout, names: Vec<str>) -> str {
+    let hits = scout_matches(s, names)
+    let out: Vec<str> = Vec.new()
+    for i in 0..hits.len() {
+        if hits[i] { out.push(names[i].clone()) }
+    }
+    std.text.join(out, ",")
+}
+
+test "scout defaults: no flags and an empty pattern" {
+    assert parse_scout("") == scout_test_default()
+    assert parse_scout("   ") == scout_test_default()
+}
+
+test "every flag letter sets its own field" {
+    let s = parse_scout("-aegfiklmpMrstv")
+    assert s.auto_open
+    assert s.open_on_enter
+    assert s.filter
+    assert s.glob
+    assert s.ignore_case
+    assert s.keep_open
+    assert s.letters
+    assert s.mark
+    assert s.permanent
+    assert s.unmark
+    assert s.regex
+    assert s.smart_case
+    assert s.as_you_type
+    assert s.invert
+    assert s.pattern == ""
+}
+
+test "live alias -prt is a permanent regex filter as you type" {
+    let s = parse_scout("-prt")
+    assert s.permanent
+    assert s.regex
+    assert s.as_you_type
+    assert !s.filter
+    assert !s.mark
+    assert !s.unmark
+    assert !s.auto_open
+}
+
+test "live alias -aeit opens automatically and on enter, ignoring case" {
+    let s = parse_scout("-aeit")
+    assert s.auto_open
+    assert s.open_on_enter
+    assert s.ignore_case
+    assert s.as_you_type
+    assert !s.filter
+    assert !s.permanent
+}
+
+test "live aliases -mr and -Mr differ only in case" {
+    let mark = parse_scout("-mr")
+    let unmark = parse_scout("-Mr")
+    assert mark.mark
+    assert !mark.unmark
+    assert !unmark.mark
+    assert unmark.unmark
+    assert mark.regex
+    assert unmark.regex
+}
+
+test "live aliases -rs, -rts and -aefklst" {
+    let rs = parse_scout("-rs")
+    assert rs.regex
+    assert rs.smart_case
+    let rts = parse_scout("-rts")
+    assert rts.regex
+    assert rts.smart_case
+    assert rts.as_you_type
+    let all = parse_scout("-aefklst")
+    assert all.auto_open
+    assert all.open_on_enter
+    assert all.filter
+    assert all.keep_open
+    assert all.letters
+    assert all.smart_case
+    assert all.as_you_type
+}
+
+test "a pattern may hold spaces, and only leading spaces are dropped" {
+    let s = parse_scout("-f my  file.txt")
+    assert s.filter
+    assert s.pattern == "my  file.txt"
+    assert !s.permanent
+    let t = parse_scout("  plain name")
+    assert t.pattern == "plain name"
+    assert !t.filter
+}
+
+test "flags may be separate words, and -- lets a pattern start with a dash" {
+    let s = parse_scout("-a -e -i a b")
+    assert s.auto_open
+    assert s.open_on_enter
+    assert s.ignore_case
+    assert s.pattern == "a b"
+    let dash = parse_scout("-- -dash name")
+    assert dash.pattern == "-dash name"
+    assert !dash.auto_open
+    let unknown = parse_scout("-zebra")
+    assert unknown.pattern == "-zebra"
+    assert !unknown.regex
+}
+
+test "plain scout is a case-sensitive substring search unless -i or -s" {
+    let names: Vec<str> = ["Alpha.txt", "alpha.txt", "ALPHA.md"]
+    assert scout_test_matched(scout_test_pat("alpha"), names.clone()) == "alpha.txt"
+    let i = scout_test_pat("alpha")
+    i.ignore_case = true
+    assert scout_test_matched(i, names.clone()) == "Alpha.txt,alpha.txt,ALPHA.md"
+    let lower = scout_test_pat("alpha")
+    lower.smart_case = true
+    assert scout_test_matched(lower, names.clone()) == "Alpha.txt,alpha.txt,ALPHA.md"
+    let upper = scout_test_pat("Alpha")
+    upper.smart_case = true
+    assert scout_test_matched(upper, names.clone()) == "Alpha.txt"
+}
+
+test "regex mode matches anywhere and a broken pattern matches nothing" {
+    let names: Vec<str> = ["main.py", "main.md", "a.pyx", "no"]
+    let s = scout_test_pat(r#"^[a-z]+\.py$"#)
+    s.regex = true
+    assert scout_test_matched(s, names.clone()) == "main.py"
+    let anywhere = scout_test_pat("py")
+    anywhere.regex = true
+    assert scout_test_matched(anywhere, names.clone()) == "main.py,a.pyx"
+    let broken = scout_test_pat("(")
+    broken.regex = true
+    assert scout_test_matched(broken, names.clone()) == ""
+    let open = scout_test_pat("[a-")
+    open.regex = true
+    assert scout_test_matched(open, names.clone()) == ""
+    let star = scout_test_pat("*")
+    star.regex = true
+    assert scout_test_matched(star, names.clone()) == ""
+    let smart = scout_test_pat("MAIN")
+    smart.regex = true
+    smart.smart_case = true
+    assert scout_test_matched(smart, names.clone()) == ""
+}
+
+test "glob mode: star, question mark, classes, negation and no crash" {
+    let names: Vec<str> = ["a.py", "b.py", "c.py", "abb.py", "x.txt"]
+    let star = scout_test_pat("*.py")
+    star.glob = true
+    assert scout_test_matched(star, names.clone()) == "a.py,b.py,c.py,abb.py"
+    let one = scout_test_pat("?.py")
+    one.glob = true
+    assert scout_test_matched(one, names.clone()) == "a.py,b.py,c.py"
+    let range = scout_test_pat("[a-b].py")
+    range.glob = true
+    assert scout_test_matched(range, names.clone()) == "a.py,b.py"
+    let negated = scout_test_pat("[!a].py")
+    negated.glob = true
+    assert scout_test_matched(negated, names.clone()) == "b.py,c.py"
+    let ignore = scout_test_pat("*.PY")
+    ignore.glob = true
+    ignore.ignore_case = true
+    assert scout_test_matched(ignore, names.clone()) == "a.py,b.py,c.py,abb.py"
+    let broken = scout_test_pat("[abc")
+    broken.glob = true
+    assert scout_test_matched(broken, names.clone()) == ""
+    let nothing = scout_test_pat("")
+    nothing.glob = true
+    assert scout_test_matched(nothing, names.clone()) == "a.py,b.py,c.py,abb.py,x.txt"
+}
+
+test "letter skipping matches subsequences in order" {
+    let names: Vec<str> = ["readme", "read_me.txt", "rmd", "erm", "README"]
+    assert scout_test_matched(scout_test_pat("rdme"), names.clone()) == ""
+    let s = scout_test_pat("rdme")
+    s.letters = true
+    assert scout_test_matched(s, names.clone()) == "readme,read_me.txt"
+    let back = scout_test_pat("dmer")
+    back.letters = true
+    assert scout_test_matched(back, names.clone()) == ""
+    let ignore = scout_test_pat("RDME")
+    ignore.letters = true
+    ignore.ignore_case = true
+    assert scout_test_matched(ignore, names.clone()) == "readme,read_me.txt,README"
+}
+
+test "invert flips the matches, including an empty pattern" {
+    let names: Vec<str> = ["a.py", "b.txt", "c"]
+    let s = scout_test_pat(".py")
+    s.invert = true
+    assert scout_test_matched(s, names.clone()) == "b.txt,c"
+    let empty = scout_test_pat("")
+    empty.invert = true
+    assert scout_test_matched(empty, names.clone()) == ""
+    let regex = scout_test_pat("txt$")
+    regex.regex = true
+    regex.invert = true
+    assert scout_test_matched(regex, names.clone()) == "a.py,c"
+}
+
+test "hostile names are plain bytes, never interpreted" {
+    let names: Vec<str> = [
+        "a b.txt",
+        r#"it's "quoted".txt"#,
+        "new\nline.txt",
+        "-dash.txt",
+        "100%.txt",
+        "red\x1b[31m.txt",
+    ]
+    assert scout_test_matched(scout_test_pat("a b.txt"), names.clone()) == "a b.txt"
+    assert scout_test_matched(scout_test_pat(r#"it's "quoted""#), names.clone()) == r#"it's "quoted".txt"#
+    assert scout_test_matched(scout_test_pat("new\nline"), names.clone()) == "new\nline.txt"
+    assert scout_test_matched(scout_test_pat("-dash"), names.clone()) == "-dash.txt"
+    assert scout_test_matched(scout_test_pat("100%"), names.clone()) == "100%.txt"
+    assert scout_test_matched(scout_test_pat("\x1b[31m"), names.clone()) == "red\x1b[31m.txt"
+    assert scout_test_matched(scout_test_pat(""), names.clone()) == std.text.join(names, ",")
+}
+
+test "run_scout moves to the first match at or after the cursor" {
+    let b = scout_test_browser_at(scout_test_entries(["a.txt", "b.py", "c.py", "d.log"], .File), 0)
+    let s = scout_test_pat("py")
+    let r = run_scout(mut b, s, true)
+    assert r.found == 2
+    assert scout_test_cursor(b) == "b.py"
+    b.move_to(3)
+    let r2 = run_scout(mut b, s, true)
+    assert r2.found == 2
+    assert scout_test_cursor(b) == "d.log"
+}
+
+test "typing refines from the first row and an empty pattern clears the filter" {
+    let b = scout_test_browser_at(scout_test_entries(["a.txt", "b.py", "c.py"], .File), 2)
+    let s = scout_test_pat("a.txt")
+    s.as_you_type = true
+    let r = run_scout(mut b, s, false)
+    assert scout_test_cursor(b) == "a.txt"
+    assert scout_test_filter(r) == ""
+    let f = scout_test_pat("py")
+    f.as_you_type = true
+    f.filter = true
+    let r2 = run_scout(mut b, f, false)
+    assert scout_test_cursor(b) == "b.py"
+    assert scout_test_filter(r2) == "py"
+    let empty = scout_test_pat("")
+    empty.as_you_type = true
+    empty.filter = true
+    let r3 = run_scout(mut b, empty, false)
+    assert scout_test_cursor(b) == "a.txt"
+    assert scout_test_filter(r3) == ""
+}
+
+test "filter applies on enter, or while typing with -t, and -p applies on enter" {
+    let b = scout_test_browser(scout_test_entries(["a.txt", "b.py", "c.py"], .File))
+    let s = scout_test_pat("py")
+    s.filter = true
+    let r = run_scout(mut b, s, false)
+    assert scout_test_filter(r) == ""
+    let r2 = run_scout(mut b, s, true)
+    assert scout_test_filter(r2) == "py"
+    let p = scout_test_pat("py")
+    p.permanent = true
+    let r3 = run_scout(mut b, p, false)
+    assert scout_test_filter(r3) == ""
+    let r4 = run_scout(mut b, p, true)
+    assert scout_test_filter(r4) == "py"
+}
+
+test "mark and unmark the matches on enter only" {
+    let b = scout_test_browser(scout_test_entries(["a.txt", "b.py", "c.py"], .File))
+    let s = scout_test_pat("py")
+    s.mark = true
+    let r = run_scout(mut b, s, false)
+    assert r.found == 2
+    assert !b.is_marked(0)
+    assert !b.is_marked(1)
+    assert !b.is_marked(2)
+    let r2 = run_scout(mut b, s, true)
+    assert r2.found == 2
+    assert !b.is_marked(0)
+    assert b.is_marked(1)
+    assert b.is_marked(2)
+    let u = scout_test_pat("py")
+    u.unmark = true
+    let r3 = run_scout(mut b, u, true)
+    assert !b.is_marked(1)
+    assert !b.is_marked(2)
+}
+
+test "visual mode has ended before the marks change" {
+    let b = scout_test_browser_at(scout_test_entries(["a.txt", "b.py", "c.py"], .File), 1)
+    b.visual(false)
+    b.move_to(2)
+    let s = scout_test_pat("py")
+    s.mark = true
+    let r = run_scout(mut b, s, true)
+    assert b.visual.is_none()
+    assert r.found == 2
+    assert b.is_marked(1)
+    assert b.is_marked(2)
+    assert !b.is_marked(0)
+}
+
+test "auto open a single match, but not an ambiguous one" {
+    let b = scout_test_browser(scout_test_entries(["apple.txt", "banana.txt", "apricot.txt"], .File))
+    let s = scout_test_pat("apple")
+    s.auto_open = true
+    let r = run_scout(mut b, s, false)
+    assert r.found == 1
+    assert r.open
+    assert r.close
+    let amb = scout_test_pat("txt")
+    amb.auto_open = true
+    let r2 = run_scout(mut b, amb, false)
+    assert r2.found == 3
+    assert !r2.open
+    assert !r2.close
+}
+
+test "open on enter, and -k keeps the console only for a folder change" {
+    let entries: Vec<Entry> = [
+        Entry { name: "folder", kind: .Dir },
+        Entry { name: "f.txt", kind: .File },
+    ]
+    let b = scout_test_browser_at(entries.clone(), 0)
+    let s = scout_test_pat("folder")
+    s.open_on_enter = true
+    s.keep_open = true
+    let r = run_scout(mut b, s, true)
+    assert r.found == 1
+    assert r.open
+    assert !r.close
+    let f = scout_test_browser_at(entries.clone(), 1)
+    let file = scout_test_pat("f.txt")
+    file.open_on_enter = true
+    file.keep_open = true
+    let r2 = run_scout(mut f, file, true)
+    assert r2.open
+    assert r2.close
+    let d = scout_test_browser_at(entries.clone(), 0)
+    let dir = scout_test_pat("folder")
+    dir.open_on_enter = true
+    let r3 = run_scout(mut d, dir, true)
+    assert r3.open
+    assert r3.close
+    let t = scout_test_browser_at(entries.clone(), 0)
+    let typing = scout_test_pat("folder")
+    typing.open_on_enter = true
+    let r4 = run_scout(mut t, typing, false)
+    assert !r4.open
+    assert !r4.close
+}
+
+test "an empty or unloaded folder finds nothing and still clears a filter" {
+    let none: Vec<Entry> = []
+    let b = scout_test_browser(none)
+    let s = scout_test_pat("x")
+    s.mark = true
+    let r = run_scout(mut b, s, true)
+    assert r.found == 0
+    assert !r.open
+    assert r.close
+    assert scout_test_cursor(b) == ""
+    let p = scout_test_pat("x")
+    p.permanent = true
+    let r2 = run_scout(mut b, p, true)
+    assert r2.found == 0
+    assert scout_test_filter(r2) == "x"
+    let unloaded = Browser.new("/w", ListOptions {})
+    let r3 = run_scout(mut unloaded, s, true)
+    assert r3.found == 0
+    assert !r3.open
+}

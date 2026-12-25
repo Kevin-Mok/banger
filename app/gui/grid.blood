@@ -56,8 +56,8 @@ pub fn mosaic(n: u64, w: f32, h: f32) -> Vec<ui.Rect> {
     rs
 }
 
-/// The photos in a loaded column, first five only.
-priv fn grid_photos(b: rbcore.Browser, folder: str) -> Vec<str> {
+/// Full paths of the photos in a loaded column, first five only. The app asks the image pool for these.
+pub fn grid_photos(b: rbcore.Browser, folder: str) -> Vec<str> {
     let photos: Vec<str> = []
     let col = match b.columns.get_view_str(folder) {
         .None => return photos
@@ -67,7 +67,7 @@ priv fn grid_photos(b: rbcore.Browser, folder: str) -> Vec<str> {
     for i in 0..col.entries.len() {
         let entry = col.entries[i]
         if entry.kind is .File && grid_is_image(entry.name) {
-            photos.push(entry.name.clone())
+            photos.push(std.path.join(folder, entry.name))
             if photos.len() == 5u64 { break }
         }
     }
@@ -92,7 +92,14 @@ priv fn grid_tile_style(mut v: ui.View<Msg>, selected: bool, marked: bool) -> ui
 
 priv fn grid_photo(pool: ImagePool, path: str, w: f32, h: f32, mut v: ui.View<Msg>) {
     match pool.get(path) {
-        .Some(image) => v.image("photo", ui.Size { w, h }, image)
+        .Some(image) => {
+            // Shrunk to fit and centred, never stretched.
+            let full = pool.size(path) ?? ui.Size { w, h }
+            let size = inspector_fit(full.w.to_u32(), full.h.to_u32(), w, h)
+            v.col("photo", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+                v.image("image", size, image)
+            }
+        }
         .None => {
             let style = v.style(ui.Style { bg: .Some(grid_ink(RAISED)), radius: RADIUS })
             v.rect("photo", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style })
@@ -154,9 +161,12 @@ priv fn grid_tile(b: rbcore.Browser, pool: ImagePool, tile: f32, index: u64, nam
     let selected: bool = index == cursor
     let marked: bool = b.marked.contains_str(path) || grid_in_visual(b.visual, cursor, index)
     let style = grid_tile_style(mut v, selected, marked)
-    v.stack_ix(index, ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: tile }, style }) { mut v =>
+    v.col_ix(index, ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: tile + ROW_H }, style }) { mut v =>
         v.on_click(.Select { index })
-        grid_icon_tile(b, name, kind, path.clone(), tile, pool, mut v)
+        v.stack("picture", ui.Box { w: .Fixed { pt: tile }, h: .Fixed { pt: tile } }) { mut v =>
+            grid_icon_tile(b, name, kind, path.clone(), tile, pool, mut v)
+        }
+        v.text_box("name", ui.field_single_line(name), .Fill, .Hug, v.style(ui.Style { color: .Some(grid_ink(TEXT)) }))
     }
     v.on_input { move e => match e.kind {
         .Down { button: .Left, clicks } => if clicks >= 2u32 { .Send(.Open { index }) } else { .Pass }
@@ -175,7 +185,7 @@ priv fn grid_tiles(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View
     let per: f32 = tile + GAP
     let cols: u64 = std.num.max<u64>(std.f32.floor((available + GAP) / per).to_u64(), 1u64)
     let rows: u64 = (n + cols - 1u64) / cols
-    let row_h: f32 = tile + GAP
+    let row_h: f32 = tile + ROW_H + GAP
     let heights: Vec<i64> = []
     let heads: Vec<bool> = []
     for _ in 0..rows {

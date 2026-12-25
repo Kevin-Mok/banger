@@ -111,6 +111,14 @@ pub fn ImagePool.get(p: ImagePool, path: str) -> Option<ui.ImageId> {
     }
 }
 
+/// The pixel size of the texture `get` returns.
+pub fn ImagePool.size(p: ImagePool, path: str) -> Option<ui.Size> {
+    match p.pool_index_of(path) {
+        .Some(i) => if p.slots[i].img.is_none() { .None } else { .Some(ui.Size { w: p.slots[i].rw.to_f32(), h: p.slots[i].rh.to_f32() }) }
+        .None => .None,
+    }
+}
+
 /// Up to `n` wanted paths to decode now, most wanted first. Stops at the first one that would not fit beside the others.
 pub fn ImagePool.next(mut p: ImagePool, n: u64) -> Vec<str> {
     let out: Vec<str> = Vec.new()

@@ -231,3 +231,15 @@ test "grid keeps at least one tile per row when the tile is wider than the windo
     assert sc.slab.v.decl.len() > 0u64
     assert sc.slab.v.decl.images.len() == 0u64
 }
+
+test "folder photos are full paths, so the image pool can find them" {
+    let a = GridTestApp { names: ["album"], kinds: [.Dir], folder: .Some(GridTestDir { name: "album", images: ["1.png"] }) }
+    assert grid_photos(grid_test_browser(a), "/root/album") == ["/root/album/1.png"]
+}
+
+test "every tile shows its name on one safe line" {
+    let sc = grid_test_open(GridTestApp { names: ["notes\n.txt", "photo.png"], kinds: [.File, .File] }, 500.0, 300.0)
+    assert grid_test_has_text(sc.slab.v.decl, "photo.png")
+    assert grid_test_has_text(sc.slab.v.decl, "notes")
+    assert !grid_test_has_text(sc.slab.v.decl, "\n")
+}

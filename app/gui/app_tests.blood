@@ -1,0 +1,324 @@
+/// Decisions of the window, tested without a window.
+namespace bangergui
+
+fn app_test_config(binds: Vec<bangercore.Bind>) -> bangercore.Config {
+    bangercore.Config { settings: Map.new(), aliases: Map.new(), binds: binds.clone(), unsupported: [] }
+}
+
+fn app_test_app(binds: Vec<bangercore.Bind>, path: str, n: u64, cursor: u64) -> App {
+    let cfg = app_test_config(binds)
+    let a = app_new(cfg, Vec.new<bangercore.Place>(), "/home/t", "/conf", path.clone())
+    let es: Vec<bangercore.Entry> = Vec.new()
+    for i in 0..n { es.push(bangercore.Entry { name: "f${i}", kind: .File }) }
+    a.b.put_column(bangercore.Column { path: path.clone(), entries: es, cursor, loaded: true })
+    a
+}
+
+fn app_test_key(code: u32) -> bangercore.Key { bangercore.Key { code, mods: 0u8 } }
+
+fn app_test_cursor(a: App) -> u64 {
+    match a.b.columns.get_view_str(a.b.here()) {
+        .Some(c) => c.cursor
+        .None => 999u64
+    }
+}
+
+fn app_test_cmds() -> Vec<bangercore.Bind> {
+    [bangercore.Bind { context: .Browser, chord: ":", command: "console" }]
+}
+
+fn app_test_console_binds() -> Vec<bangercore.Bind> {
+    [
+        bangercore.Bind { context: .Browser, chord: ":", command: "console" },
+        bangercore.Bind { context: .Console, chord: "<CR>", command: "console_execute" },
+        bangercore.Bind { context: .Console, chord: "<backspace>", command: "console_delete -1" },
+    ]
+}
+
+test "a key binding moves the cursor and a count multiplies the step" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "j", command: "move down=1" })
+    binds.push(bangercore.Bind { context: .Browser, chord: "k", command: "move up=1" })
+    let a = app_test_app(binds, "/x", 5u64, 0u64)
+    let _ = app_key(mut a, app_test_key(106u32))
+    assert app_test_cursor(a) == 1u64
+    let _ = app_key(mut a, app_test_key(50u32))
+    let _ = app_key(mut a, app_test_key(106u32))
+    assert app_test_cursor(a) == 3u64
+    let _ = app_key(mut a, app_test_key(107u32))
+    assert app_test_cursor(a) == 2u64
+}
+
+test "a two-key chord waits for its second key and then runs" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "gg", command: "move to=0" })
+    let a = app_test_app(binds, "/x", 5u64, 3u64)
+    let first = app_key(mut a, app_test_key(103u32))
+    assert first.len() == 0u64
+    let _ = app_key(mut a, app_test_key(103u32))
+    assert app_test_cursor(a) == 0u64
+}
+
+test "a miss after a prefix forgets the keys typed so far" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "gg", command: "move to=0" })
+    let a = app_test_app(binds, "/x", 5u64, 4u64)
+    let _ = app_key(mut a, app_test_key(103u32))
+    let _ = app_key(mut a, app_test_key(120u32))
+    assert a.kb.keys.len() == 0u64
+    let _ = app_key(mut a, app_test_key(103u32))
+    let _ = app_key(mut a, app_test_key(103u32))
+    assert app_test_cursor(a) == 0u64
+}
+
+test "shift is cleared for a printable key before the map sees it" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "J", command: "move down=1" })
+    let a = app_test_app(binds, "/x", 5u64, 0u64)
+    let _ = app_key(mut a, bangercore.Key { code: 74u32, mods: 1u8 })
+    assert app_test_cursor(a) == 1u64
+    assert app_normalize_key(bangercore.Key { code: 74u32, mods: 1u8 }).mods == 0u8
+    assert app_normalize_key(bangercore.Key { code: 57352u32, mods: 1u8 }).mods == 1u8
+}
+
+test "a colon opens the console and enter runs its line" {
+    let a = app_test_app(app_test_console_binds(), "/x", 3u64, 0u64)
+    let _ = app_key(mut a, app_test_key(58u32))
+    assert a.console is .Some(_)
+    let _ = app_text(mut a, "quit")
+    let effs = app_key(mut a, app_test_key(13u32))
+    assert a.console is .None
+    assert effs.len() == 1u64
+    assert effs[0] is .Quit { .. }
+    assert a.quitting
+}
+
+test "the console backspace binding deletes one character" {
+    let a = app_test_app(app_test_console_binds(), "/x", 3u64, 0u64)
+    let _ = app_key(mut a, app_test_key(58u32))
+    let _ = app_text(mut a, "ab")
+    let _ = app_key(mut a, app_test_key(127u32))
+    assert a.console is .Some(c) && c.text == "a"
+}
+
+test "a prefix lists the keys that can follow it" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "gg", command: "move to=0" })
+    binds.push(bangercore.Bind { context: .Browser, chord: "ge", command: "move to=-1" })
+    let a = app_test_app(binds, "/x", 3u64, 1u64)
+    let _ = app_key(mut a, app_test_key(103u32))
+    let hints = app_hints(a)
+    assert hints.len() == 2u64
+}
+
+test "an unknown setting with a bang toggles the value the app holds" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 1u64, 0u64)
+    let _ = app_fx(mut a, [bangercore.Effect.SetSetting { name: "freeze_files!", value: "" }])
+    assert a.settings.lookup_str("freeze_files") is .Some("true")
+    let _ = app_fx(mut a, [bangercore.Effect.SetSetting { name: "freeze_files!", value: "" }])
+    assert a.settings.lookup_str("freeze_files") is .Some("false")
+}
+
+test "a known setting is kept exactly as dispatch reported it" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 1u64, 0u64)
+    let _ = app_fx(mut a, [bangercore.Effect.SetSetting { name: "viewmode", value: "list" }])
+    assert a.settings.lookup_str("viewmode") is .Some("list")
+}
+
+test "delete asks first and only y runs the very same op" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 0u64, 0u64)
+    let es: Vec<bangercore.Entry> = [bangercore.Entry { name: "d", kind: .Dir }]
+    a.b.put_column(bangercore.Column { path: "/x", entries: es, loaded: true })
+    let asked = app_run_line(mut a, "delete")
+    assert asked.len() == 0u64
+    assert !a.question.is_empty()
+    let effs = app_key(mut a, app_test_key(121u32))
+    assert effs.len() == 1u64
+    assert effs[0] is .Run { .. }
+    match effs[0] {
+        .Run { op } => match op {
+            .Trash { paths } => assert paths == ["/x/d"]
+            _ => assert false
+        }
+        _ => assert false
+    }
+    assert a.confirm is .None && a.question.is_empty() && a.busy
+}
+
+test "any other key cancels the question without an op" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 0u64, 0u64)
+    let es: Vec<bangercore.Entry> = [bangercore.Entry { name: "d", kind: .Dir }]
+    a.b.put_column(bangercore.Column { path: "/x", entries: es, loaded: true })
+    let _ = app_run_line(mut a, "delete")
+    let effs = app_key(mut a, app_test_key(110u32))
+    assert effs.len() == 0u64
+    assert a.confirm is .None && a.question.is_empty() && !a.busy
+}
+
+test "only one file operation runs at a time" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 0u64, 0u64)
+    let first = app_fx(mut a, [bangercore.Effect.Run { op: bangercore.Op.MakeDir { path: "/x/a" } }])
+    assert first.len() == 1u64 && a.busy
+    let second = app_fx(mut a, [bangercore.Effect.Run { op: bangercore.Op.MakeDir { path: "/x/b" } }])
+    assert second.len() == 1u64
+    assert second[0] is .Notify { .. } && a.busy
+    app_op_finished(mut a)
+    assert !a.busy
+}
+
+test "a folder result keeps the cursor on its name" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 2u64, 1u64)
+    let es: Vec<bangercore.Entry> = [
+        bangercore.Entry { name: "a", kind: .File },
+        bangercore.Entry { name: "b", kind: .File },
+        bangercore.Entry { name: "c", kind: .File },
+    ]
+    app_loaded(mut a, bangercore.Loaded.Folder { column: bangercore.Column { path: "/x", entries: es, loaded: true } })
+    assert app_test_cursor(a) == 1u64
+    assert a.b.selected() is .Some(e) && e.name == "b"
+}
+
+test "the paths to load are the open folder, its parent and the selected folder" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x/y", 0u64, 0u64)
+    let es: Vec<bangercore.Entry> = [bangercore.Entry { name: "sub", kind: .Dir }]
+    a.b.put_column(bangercore.Column { path: "/x/y", entries: es, loaded: true })
+    let want = app_missing_paths(a)
+    assert app_test_has(want.clone(), "/x")
+    assert app_test_has(want.clone(), "/x/y/sub")
+    assert !app_test_has(want, "/x/y")
+}
+
+test "a neighbour preview is reused the moment the file is picked" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "j", command: "move down=1" })
+    let a = app_test_app(binds, "/x", 2u64, 0u64)
+    let es: Vec<bangercore.Entry> = [bangercore.Entry { name: "a", kind: .File }, bangercore.Entry { name: "b", kind: .File }]
+    a.b.put_column(bangercore.Column { path: "/x", entries: es, loaded: true })
+    let p = bangercore.Preview.Message { text: "second" }
+    app_loaded(mut a, bangercore.Loaded.Near { path: "/x/b", preview: p })
+    let _ = app_key(mut a, app_test_key(106u32))
+    assert app_test_cursor(a) == 1u64
+    let ask = app_preview_switch(mut a)
+    assert ask is .None
+    assert a.preview is .Message { text: "second" }
+    assert a.preview_path == "/x/b"
+}
+
+test "a preview answer for an older request is dropped" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 1u64, 0u64)
+    app_preview_id(mut a, 7u64)
+    app_loaded(mut a, bangercore.Loaded.Shown { id: 6u64, path: "/x/f0", preview: bangercore.Preview.Message { text: "old" } })
+    assert a.preview is .Empty
+    app_loaded(mut a, bangercore.Loaded.Shown { id: 7u64, path: "/x/f0", preview: bangercore.Preview.Message { text: "new" } })
+    assert a.preview is .Message { text: "new" }
+}
+
+test "a header click sorts and clicking the same header again reverses it" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 3u64, 0u64)
+    let effs = app_msg(mut a, move Msg.Sort { key: bangercore.SortKey.Size })
+    assert a.b.options.sort == bangercore.SortKey.Size && !a.b.options.reverse
+    assert effs.len() == 1u64 && effs[0] is .Load { .. }
+    let _ = app_msg(mut a, move Msg.Sort { key: bangercore.SortKey.Size })
+    assert a.b.options.reverse
+}
+
+test "macros carry the file, folder, selection, buffer, tags and any key" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 2u64, 1u64)
+    let es: Vec<bangercore.Entry> = [bangercore.Entry { name: "a", kind: .File }, bangercore.Entry { name: "b", kind: .File }]
+    a.b.put_column(bangercore.Column { path: "/x", entries: es, loaded: true })
+    a.b.buffer.push("/x/a".clone())
+    a.b.tagged.insert("/x/z".clone(), "1".clone())
+    let m = app_macros(a)
+    assert m.file == "/x/b"
+    assert m.dir == "/x"
+    assert m.selection == ["/x/b"]
+    assert m.buffer == ["/x/a"]
+    assert m.tagged == ["/x/z"]
+    assert m.home == "/home/t"
+    assert m.confdir == "/conf"
+    assert m.any == ""
+    let m2 = app_macros_any(a, app_test_key(116u32))
+    assert m2.any == "t"
+}
+
+test "an open uses the editor in kitty for text and xdg-open for the rest" {
+    assert app_open_argv("/x/a.py", true, "nvim") == ["kitty", "-e", "nvim", "/x/a.py"]
+    assert app_open_argv("/x/a.pdf", false, "nvim") == ["xdg-open", "/x/a.pdf"]
+}
+
+test "images wanted are the preview and the photos of a visible folder tile" {
+    let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 0u64, 0u64)
+    let photos: Vec<bangercore.Entry> = [
+        bangercore.Entry { name: "p1.png", kind: .File },
+        bangercore.Entry { name: "p2.png", kind: .File },
+    ]
+    a.b.put_column(bangercore.Column { path: "/x/sub", entries: photos, loaded: true })
+    let top: Vec<bangercore.Entry> = [bangercore.Entry { name: "sub", kind: .Dir }, bangercore.Entry { name: "z.txt", kind: .File }]
+    a.b.put_column(bangercore.Column { path: "/x", entries: top, loaded: true })
+    a.b.view = bangercore.ViewMode.Grid
+    a.preview = bangercore.Preview.Image { png: "/x/seen.png", width: 4u32, height: 3u32 }
+    let want = app_wants(a)
+    assert app_test_has(want.clone(), "/x/seen.png")
+    assert app_test_has(want.clone(), "/x/sub/p1.png")
+    assert app_test_has(want, "/x/sub/p2.png")
+}
+
+test "the grid tile width never goes below the minimum or above the maximum" {
+    assert app_tile(400.0) >= APP_TILE_MIN
+    assert app_tile(4000.0) <= APP_TILE_MAX
+}
+
+test "a key message carries its code and modifiers back to the app" {
+    let binds: Vec<bangercore.Bind> = Vec.new()
+    binds.push(bangercore.Bind { context: .Browser, chord: "j", command: "move down=1" })
+    let a = app_test_app(binds, "/x", 4u64, 0u64)
+    let msg = app_key_msg(bangercore.Key { code: 106u32, mods: 0u8 })
+    let _ = app_msg(mut a, move msg)
+    assert app_test_cursor(a) == 1u64
+    let typed = app_msg_of_key(ui.KeyIn.Char { ch: 106u32 }, ui.Mods {})
+    assert typed is .Some(m) && app_msg_is_key_of(m)
+}
+
+test "text typed in the window lands in the console" {
+    let a = app_test_app(app_test_console_binds(), "/x", 2u64, 0u64)
+    let _ = app_key(mut a, app_test_key(58u32))
+    let _ = app_msg(mut a, move app_text_msg("cd"))
+    assert a.console is .Some(c) && c.text == "cd"
+}
+
+test "a hostile name stays one shell argument" {
+    assert app_shell_quote("a b") == "'a b'"
+    assert app_shell_quote("x'y") == "'x'\\''y'"
+    assert app_shell_quote("-rf /") == "'-rf /'"
+}
+
+test "an image file decodes into a pool bitmap and shrinks to the edge" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-gui-decode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let path = std.path.join(root, "p.png")
+        let px: Vec<u8> = [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 255u8, 255u8, 0u8, 255u8]
+        let img = image.Image { w: 2u32, h: 2u32, pixels: move px }
+        let bytes = try { image.png_encode(img)? } catch { image.Error.Malformed => fail std.Malformed { at: 0u64 }, image.Error.Unsupported => fail std.Malformed { at: 0u64 }, image.Error.PixelLimit { .. } => fail std.Malformed { at: 0u64 } }
+        std.sys.Fs.write_atomic(path.clone(), bytes.view_of())?
+        let bmp = app_decode_file(path.clone(), 8u32)
+        assert bmp is .Some(b) && b.w == 2u64 && b.h == 2u64 && b.rgba.len() == 16u64
+        let small = app_decode_file(path, 1u32)
+        assert small is .Some(s) && s.w == 1u64 && s.h == 1u64
+    }
+}
+
+fn app_msg_is_key_of(m: Msg) -> bool {
+    match m {
+        .Run { command } => app_msg_is_key(command)
+        _ => false
+    }
+}
+
+fn app_test_has(paths: Vec<str>, want: str) -> bool {
+    for p in paths {
+        if p == want { return true }
+    }
+    false
+}

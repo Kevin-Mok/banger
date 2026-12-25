@@ -1,0 +1,1006 @@
+/// State and decisions of the window. It reads no window and touches no disk.
+namespace bangergui
+
+/// The width of the preview pane on the right.
+const APP_INSPECTOR_W: f32 = 340.0
+/// Smallest and largest photo tile in the grid.
+const APP_TILE_MIN: f32 = 96.0
+const APP_TILE_MAX: f32 = 192.0
+/// Child folders loaded for folder mosaics, around the top of the grid.
+const APP_GRID_WINDOW: u64 = 24
+/// Texture edge for the image pool.
+const APP_EDGE: u32 = 256
+/// Finished neighbour previews kept for a quick swap.
+const APP_NEAR_CAP: u64 = 12
+/// Bytes of one image read before it is refused.
+const APP_IMAGE_BYTES: u64 = 33554432
+
+/// A preview of a neighbouring file, kept until it is picked or pushed out.
+priv struct AppNear { path: str, preview: bangercore.Preview }
+
+/// Everything the window shows and holds between frames.
+pub struct App {
+    b: bangercore.Browser
+    cfg: bangercore.Config
+    map: bangercore.KeyMap
+    cmap: bangercore.KeyMap
+    kb: bangercore.KeyBuffer
+    console: Option<bangercore.Console>
+    settings: Map<str, str>
+    places: Vec<bangercore.Place>
+    near: Vec<AppNear>
+    preview_path: str
+    preview: bangercore.Preview
+    requested: str
+    preview_id: u64
+    message: str
+    bad: bool
+    question: str
+    confirm: Option<bangercore.Op>
+    progress: Option<bangercore.Progress>
+    pool: ImagePool
+    quitting: bool
+    busy: bool
+    page: u64
+    cols: u16
+    rows: u16
+    home: str
+    confdir: str
+    dirty: bool
+    /// The last image list handed to the pool, so it is not reset every frame.
+    want_key: str
+    /// Effects the window queued for main to run after this turn.
+    fx: Vec<bangercore.Effect>
+}
+
+/// A fresh app in `path`. The caller loads the places and the folders.
+pub fn app_new(cfg: bangercore.Config, places: Vec<bangercore.Place>, home: str, confdir: str, path: str) -> App {
+    let o = app_options(cfg)
+    let b = bangercore.Browser.new(path.clone(), move o)
+    let vmode = match app_cfg_text(cfg, "viewmode") {
+        .Some(v) => app_view_of(v)
+        .None => bangercore.ViewMode.Columns
+    }
+    b.view = vmode
+    match app_cfg_text(cfg, "linemode") {
+        .Some(v) => b.linemode = v
+        .None => {}
+    }
+    App {
+        b: move b
+        cfg: cfg.clone()
+        map: app_bind_map(cfg.binds, .Browser)
+        cmap: app_bind_map(cfg.binds, .Console)
+        kb: bangercore.KeyBuffer {}
+        console: .None
+        settings: cfg.settings.clone()
+        places: places.clone()
+        near: Vec.new()
+        preview_path: ""
+        preview: .Empty
+        requested: ""
+        preview_id: 0u64
+        message: ""
+        bad: false
+        question: ""
+        confirm: .None
+        progress: .None
+        pool: ImagePool.new()
+        quitting: false
+        busy: false
+        page: 20u64
+        cols: 40u16
+        rows: 20u16
+        home: home.clone()
+        confdir: confdir.clone()
+        dirty: true
+        want_key: ""
+        fx: Vec.new()
+    }
+}
+
+// ---- configuration -----------------------------------------------------------
+
+/// One setting's text, or nothing when the config does not set it.
+fn app_cfg_text(cfg: bangercore.Config, name: str) -> Option<str> {
+    let found: Option<str> = cfg.settings.lookup_str(name)
+    found
+}
+
+fn app_cfg_true(cfg: bangercore.Config, name: str, fallback: bool) -> bool {
+    match app_cfg_text(cfg, name) {
+        .Some(v) => app_bool_text(v)
+        .None => fallback
+    }
+}
+
+fn app_bool_text(v: str) -> bool {
+    let low = std.text.ascii_lower_str(v)
+    low == "true" || low == "1" || low == "yes" || low == "on"
+}
+
+fn app_sort_of(v: str) -> bangercore.SortKey {
+    match v {
+        "basename" => bangercore.SortKey.Basename
+        "size" => bangercore.SortKey.Size
+        "mtime" => bangercore.SortKey.Mtime
+        "ctime" => bangercore.SortKey.Ctime
+        "atime" => bangercore.SortKey.Atime
+        "type" => bangercore.SortKey.Type
+        "extension" => bangercore.SortKey.Extension
+        "random" => bangercore.SortKey.Random
+        _ => bangercore.SortKey.Natural
+    }
+}
+
+fn app_view_of(v: str) -> bangercore.ViewMode {
+    match v {
+        "list" => bangercore.ViewMode.List
+        "grid" => bangercore.ViewMode.Grid
+        _ => bangercore.ViewMode.Columns
+    }
+}
+
+/// The listing options the live config asks for.
+fn app_options(cfg: bangercore.Config) -> bangercore.ListOptions {
+    let o = bangercore.ListOptions {}
+    match app_cfg_text(cfg, "sort") {
+        .Some(v) => o.sort = app_sort_of(v)
+        .None => {}
+    }
+    o.reverse = app_cfg_true(cfg, "sort_reverse", false)
+    o.dirs_first = app_cfg_true(cfg, "sort_directories_first", true)
+    o.ignore_case = app_cfg_true(cfg, "sort_case_insensitive", true)
+    o.show_hidden = app_cfg_true(cfg, "show_hidden", false)
+    match app_cfg_text(cfg, "hidden_filter") {
+        .Some(v) => o.hidden_re = v
+        .None => {}
+    }
+    match app_cfg_text(cfg, "filter") {
+        .Some(v) => o.filter = v
+        .None => {}
+    }
+    o
+}
+
+/// One key map for one context, in file order, so the last bind wins.
+fn app_bind_map(binds: Vec<bangercore.Bind>, ctx: bangercore.Context) -> bangercore.KeyMap {
+    let m = bangercore.KeyMap.new()
+    for i in 0..binds.len() {
+        let bind = binds[i].clone()
+        if bind.context != ctx { continue }
+        let keys = app_chord_keys(bind.chord.clone())
+        if keys.len() == 0u64 { continue }
+        if bind.command.is_empty() {
+            bangercore.KeyMap.unbind(mut m, keys.view_of())
+        } else {
+            bangercore.KeyMap.bind(mut m, keys.view_of(), bind.command.clone())
+        }
+    }
+    m
+}
+
+/// A chord's keys, or nothing when the chord cannot be parsed.
+fn app_chord_keys(text: str) -> Vec<bangercore.Key> {
+    try { bangercore.parse_chord(text)? } catch { std.Malformed { .. } => Vec.new<bangercore.Key>() }
+}
+
+/// Effects computed in a window turn, run by main after the turn.
+pub fn app_queue(mut a: App, move effects: Vec<bangercore.Effect>) {
+    for e in move effects { a.fx.push(move e) }
+}
+
+/// Takes the effects queued for main.
+pub fn app_take_fx(mut a: App) -> Vec<bangercore.Effect> {
+    std.mem.take(mut a.fx)
+}
+
+/// Replaces the config, as `source` asks, and rebuilds the key maps.
+pub fn app_apply_config(mut a: App, cfg: bangercore.Config) {
+    let map = app_bind_map(cfg.binds, .Browser)
+    let cmap = app_bind_map(cfg.binds, .Console)
+    let settings = cfg.settings.clone()
+    a.cfg = cfg.clone()
+    a.map = move map
+    a.cmap = move cmap
+    a.settings = move settings
+    a.dirty = true
+}
+
+/// Files around the cursor, so the loader can preview them ahead of time.
+pub fn app_near_paths(a: App) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let here = a.b.here()
+    let col = match a.b.columns.get_view_str(here.clone()) {
+        .Some(c) => c
+        .None => return out
+    }
+    if col.entries.len() == 0u64 { return out }
+    let cursor = col.cursor
+    let first = if cursor > 1u64 { cursor - 1u64 } else { 0u64 }
+    let last = std.num.min<u64>(cursor + 2u64, col.entries.len())
+    for i in first..last {
+        out.push(std.path.join(here, col.entries[i].name.clone()))
+    }
+    out
+}
+
+/// Whether the opener should treat this path as text for the editor.
+pub fn app_is_text_path(path: str) -> bool {
+    let ext = try { std.path.extension(path)? } catch { std.NotFound {} => return false }
+    let low = std.text.ascii_lower_str(ext)
+    match low {
+        "py" | "rs" | "md" | "json" | "toml" | "yaml" | "yml" | "sh" | "c" | "h" | "lua" |
+        "js" | "ts" | "txt" | "conf" | "ini" | "css" | "html" | "go" | "rb" | "nix" |
+        "sql" | "log" | "cfg" | "diff" | "patch" | "mk" => true
+        _ => false
+    }
+}
+
+/// One argument safe to paste into a `sh -c` line.
+pub fn app_shell_quote(s: str) -> str {
+    let out: str = "'"
+    let i = 0u64
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if d.len == 0u64 { break }
+        let ch = s[i..i + d.len].clone()
+        if ch == "'" { out = "$out'\\''" } else { out = "$out$ch" }
+        i = i + d.len
+    }
+    "$out'"
+}
+
+// ---- what the app shows and hands out ---------------------------------------
+
+/// Macros for the selected row, as they are before a command adds `<any>`.
+pub fn app_macros(a: App) -> bangercore.Macros {
+    let m = bangercore.Macros {}
+    m.home = a.home.clone()
+    m.confdir = a.confdir.clone()
+    m.any = ""
+    m.dir = a.b.here()
+    m.selection = a.b.selection()
+    m.buffer = a.b.buffer.clone()
+    m.tagged = a.b.tagged.keys()
+    match a.b.selected() {
+        .Some(e) => m.file = std.path.join(a.b.here(), e.name)
+        .None => {}
+    }
+    m
+}
+
+/// Macros with `any` replaced by the key a `<any>` binding captured.
+pub fn app_macros_any(a: App, any: bangercore.Key) -> bangercore.Macros {
+    let m = app_macros(a)
+    m.any = app_key_text(any)
+    m
+}
+
+/// The printable text of a captured key, or nothing for a named key.
+fn app_key_text(k: bangercore.Key) -> str {
+    if k.code >= 32u32 && k.code < 57344u32 { std.text.from_scalar(k.code) } else { "" }
+}
+
+/// A printable key loses SHIFT, because the host already applied it to the character.
+pub fn app_normalize_key(k: bangercore.Key) -> bangercore.Key {
+    if k.code >= 32u32 && k.code < 57344u32 {
+        return bangercore.Key { code: k.code, mods: k.mods & 14u8 }
+    }
+    k
+}
+
+/// What the bars show beyond the browser.
+pub fn app_bars(a: App) -> Bars {
+    let tab = a.b.tabs[a.b.tab]
+    let console: Option<bangercore.Console> = match a.console.clone() {
+        .Some(c) => .Some(app_console_copy(c))
+        .None => .None
+    }
+    let free: Option<u64> = match current_index(a.places, a.b.here()) {
+        .Some(i) => a.places[i].free
+        .None => .None
+    }
+    Bars {
+        can_back: tab.back.len() > 0u64
+        can_forward: tab.forward.len() > 0u64
+        console: move console
+        hints: app_hints(a)
+        message: a.message.clone()
+        bad: a.bad
+        question: a.question.clone()
+        progress: a.progress.clone()
+        free
+    }
+}
+
+/// A copy of the console, so the bars can hold it while the app keeps editing.
+pub fn app_console_copy(c: bangercore.Console) -> bangercore.Console {
+    bangercore.Console { text: c.text.clone(), cursor: c.cursor, history: c.history.clone(), at: c.at }
+}
+
+/// Keys that can follow the chord typed so far.
+pub fn app_hints(a: App) -> Vec<(str, str)> {
+    if a.console is .Some(_) {
+        bangercore.KeyMap.hints(a.cmap, a.kb)
+    } else {
+        bangercore.KeyMap.hints(a.map, a.kb)
+    }
+}
+
+/// Width of one grid tile for a window `width` points wide.
+pub fn app_tile(width: f32) -> f32 {
+    let t = (width - SIDEBAR_W - APP_INSPECTOR_W - GAP * 4.0) / 4.0
+    if !(t > 0.0) { return APP_TILE_MIN }
+    if t < APP_TILE_MIN { APP_TILE_MIN } else if t > APP_TILE_MAX { APP_TILE_MAX } else { t }
+}
+
+/// The command line that opens `path`: an editor inside kitty for text, xdg-open otherwise.
+pub fn app_open_argv(path: str, text: bool, editor: str) -> Vec<str> {
+    let out: Vec<str> = ["kitty", "-e"]
+    if text {
+        out.push(editor.clone())
+        out.push(path.clone())
+        return out
+    }
+    let other: Vec<str> = ["xdg-open", path.clone()]
+    other
+}
+
+// ---- folders and previews ----------------------------------------------------
+
+/// Whether the app already has a usable column for `path`.
+pub fn app_column_loads(a: App, path: str) -> bool {
+    match a.b.columns.get_view_str(path) {
+        .Some(c) => c.loaded || !c.error.is_empty()
+        .None => false
+    }
+}
+
+/// Folders worth loading now: every column on the path, plus the selected folder.
+pub fn app_missing_paths(a: App) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for p in chain(a.b.here()) {
+        if !app_column_loads(a, p.clone()) { out.push(p.clone()) }
+    }
+    let sel = a.b.selected()
+    match sel {
+        .Some(e) => {
+            if e.is_dir() {
+                let child = std.path.join(a.b.here(), e.name.clone())
+                if !app_column_loads(a, child.clone()) { out.push(child) }
+            }
+        }
+        .None => {}
+    }
+    if a.b.view == bangercore.ViewMode.Grid {
+        let here = a.b.here()
+        let col = match a.b.columns.get_view_str(here) {
+            .Some(c) => c
+            .None => return out
+        }
+        let first = col.top
+        let last = std.num.min<u64>(first + APP_GRID_WINDOW, col.entries.len())
+        for i in first..last {
+            let e = col.entries[i]
+            if e.is_dir() {
+                let child = std.path.join(a.b.here(), e.name.clone())
+                if !app_column_loads(a, child.clone()) {
+                    out.push(child)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A folder preview came back: store it, keeping the cursor on the same name.
+pub fn app_loaded(mut a: App, move r: bangercore.Loaded) {
+    match move r {
+        .Shown { id, path, preview } => {
+            if id == a.preview_id {
+                a.preview_path = path
+                a.requested = ""
+                a.preview = move preview
+                a.dirty = true
+            }
+        }
+        .Near { path, preview } => {
+            if a.near.len() >= APP_NEAR_CAP { a.near = Vec.new() }
+            app_near_put(mut a.near, path, move preview)
+        }
+        .Folder { column } => {
+            a.b.put_column(move column)
+            a.dirty = true
+        }
+    }
+}
+
+fn app_near_put(mut near: Vec<AppNear>, path: str, move preview: bangercore.Preview) {
+    for i in 0..near.len() {
+        if near[i].path == path {
+            near[i].preview = move preview
+            return
+        }
+    }
+    near.push(AppNear { path: path.clone(), preview: move preview })
+}
+
+fn app_near_get(near: Vec<AppNear>, path: str) -> Option<bangercore.Preview> {
+    for i in 0..near.len() {
+        if near[i].path == path { return .Some(near[i].preview.clone()) }
+    }
+    .None
+}
+
+/// Follows the cursor: a cached neighbour appears at once, otherwise the path to request.
+pub fn app_preview_switch(mut a: App) -> Option<str> {
+    let target = match a.b.selected() {
+        .Some(e) => std.path.join(a.b.here(), e.name)
+        .None => ""
+    }
+    if target.is_empty() {
+        a.preview = .Empty
+        a.preview_path = ""
+        a.requested = ""
+        return .None
+    }
+    if target == a.preview_path || target == a.requested { return .None }
+    match app_near_get(a.near, target.clone()) {
+        .Some(p) => {
+            a.preview = move p
+            a.preview_path = move target
+            a.dirty = true
+            .None
+        }
+        .None => {
+            a.requested = move target
+            a.dirty = true
+            .Some(a.requested.clone())
+        }
+    }
+}
+
+/// The request number the loader gave for the current preview.
+pub fn app_preview_id(mut a: App, id: u64) {
+    a.preview_id = id
+}
+
+/// The PNG path of an image preview, when it is one.
+pub fn app_preview_png(p: bangercore.Preview) -> Option<str> {
+    match p {
+        .Image { png, .. } => .Some(png.clone())
+        _ => .None
+    }
+}
+
+/// Paths the image pool should hold: the preview and the photos of visible tiles.
+pub fn app_wants(a: App) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match app_preview_png(a.preview) {
+        .Some(png) => out.push(png)
+        .None => {}
+    }
+    if a.b.view == bangercore.ViewMode.Grid {
+        let here = a.b.here()
+        let col = match a.b.columns.get_view_str(here) {
+            .Some(c) => c
+            .None => return out
+        }
+        let first = col.top
+        let last = std.num.min<u64>(first + APP_GRID_WINDOW, col.entries.len())
+        for i in first..last {
+            let e = col.entries[i]
+            let path = std.path.join(a.b.here(), e.name.clone())
+            if e.is_dir() {
+                let photos = grid_photos(a.b, path.clone())
+                for j in 0..photos.len() {
+                    if out.len() >= 40u64 { return out }
+                    out.push(photos[j].clone())
+                }
+            } else if e.kind is .File && grid_is_image(e.name.clone()) {
+                if out.len() >= 40u64 { return out }
+                out.push(path)
+            }
+        }
+    }
+    out
+}
+
+// ---- keys --------------------------------------------------------------------
+
+/// The prefix that marks an internal key or text message on `Msg.Run`, which no command uses.
+fn app_tag() -> str { std.text.from_scalar(1u32) }
+
+pub fn app_key_msg(k: bangercore.Key) -> Msg {
+    Msg.Run { command: "${app_tag()}k${k.code} ${k.mods}" }
+}
+
+pub fn app_text_msg(text: str) -> Msg {
+    Msg.Run { command: "${app_tag()}t${text}" }
+}
+
+fn app_msg_is_internal(c: str) -> bool {
+    c.len() >= 2u64 && c.byte(0u64) == 1u8
+}
+
+fn app_msg_is_key(c: str) -> bool {
+    c.len() >= 2u64 && c.byte(0u64) == 1u8 && c.byte(1u64) == 107u8
+}
+
+fn app_msg_is_text(c: str) -> bool {
+    c.len() >= 2u64 && c.byte(0u64) == 1u8 && c.byte(1u64) == 116u8
+}
+
+fn app_decode_key(body: str) -> bangercore.Key {
+    let at = body.find(" ") ?? body.len()
+    let code = try { std.num.parse_u32(body[0..at])? } catch { std.Malformed { .. } => 0u32, std.Overflow {} => 0u32 }
+    let mods = try { std.num.parse_u32(body[at..body.len()])? } catch { std.Malformed { .. } => 0u32, std.Overflow {} => 0u32 }
+    bangercore.Key { code, mods: mods.to_u8() }
+}
+
+/// A UI key press as the message that carries it to the app.
+pub fn app_msg_of_key(key: ui.KeyIn, mods: ui.Mods) -> Option<Msg> {
+    match ui.KeyChord.from_key_in(key, mods) {
+        .Some(c) => .Some(app_key_msg(bangercore.Key { code: c.key_code, mods: c.mods.to_u8() }))
+        .None => .None
+    }
+}
+
+/// A typed character, already committed by the host.
+pub fn app_text_of(ch: u32) -> Msg {
+    app_text_msg(std.text.from_scalar(ch))
+}
+
+// ---- input decisions ---------------------------------------------------------
+
+/// One key press. The question wins, then the console, then the browser map.
+pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let key = app_normalize_key(k)
+    if !a.confirm.is_none() { return app_confirm_key(mut a, key) }
+    if a.console is .Some(_) {
+        let step = bangercore.KeyMap.feed(a.cmap, mut a.kb, key)
+        return app_console_step(mut a, move step)
+    }
+    let step = bangercore.KeyMap.feed(a.map, mut a.kb, key)
+    match move step {
+        .Pending => Vec.new()
+        .Miss => Vec.new()
+        .Run { command, count, any } => app_run_count(mut a, command, count, any)
+    }
+}
+
+/// Text typed into the window: characters for the console, key presses for the browser.
+pub fn app_text(mut a: App, text: str) -> Vec<bangercore.Effect> {
+    let open = a.console.clone()
+    match open {
+        .Some(c) => {
+            bangercore.Console.insert(mut c, text.clone())
+            a.console = .Some(move c)
+            return Vec.new()
+        }
+        .None => {}
+    }
+    let out: Vec<bangercore.Effect> = Vec.new()
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if d.len == 0u64 { break }
+        let effs = app_key(mut a, bangercore.Key { code: d.c, mods: 0u8 })
+        for e in move effs { out.push(move e) }
+        i = i + d.len
+    }
+    out
+}
+
+/// The console's answer to a key: an edit stays open, Execute runs the line.
+fn app_console_step(mut a: App, move step: bangercore.Step) -> Vec<bangercore.Effect> {
+    match move step {
+        .Pending => Vec.new()
+        .Miss => Vec.new()
+        .Run { command, count: _, any: _ } => {
+            let rest = if command.starts_with("console_") { command[8..command.len()].clone() } else { command.clone() }
+            let c = match a.console.clone() {
+                .Some(open) => app_console_copy(open)
+                .None => return Vec.new()
+            }
+            match bangercore.Console.apply(mut c, rest) {
+                .None => {
+                    a.console = .Some(move c)
+                    Vec.new()
+                }
+                .Close => {
+                    a.console = .None
+                    a.dirty = true
+                    Vec.new()
+                }
+                .Execute { line } => {
+                    a.console = .None
+                    a.dirty = true
+                    app_run_line(mut a, line)
+                }
+            }
+        }
+    }
+}
+
+/// A question with a stored op: `y` runs exactly that op, any other key is no.
+fn app_confirm_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let op = a.confirm.clone()
+    a.confirm = .None
+    a.question = ""
+    a.dirty = true
+    if k.code == 121u32 && k.mods == 0u8 {
+        match op {
+            .Some(o) => return app_take_op(mut a, move o)
+            .None => {}
+        }
+    }
+    Vec.new()
+}
+
+/// Runs a command line as the typed ``count`` and captured ``any`` key.
+pub fn app_run_count(mut a: App, line: str, count: Option<u64>, any: Option<bangercore.Key>) -> Vec<bangercore.Effect> {
+    let cmds = bangercore.parse_commands(line.clone(), a.cfg.aliases)
+    let out: Vec<bangercore.Effect> = Vec.new()
+    for i in 0..cmds.len() {
+        let goc = cmds[i].clone()
+        let gcmd = bangercore.Command { name: goc.name.clone(), rest: goc.rest.clone(), count: if i == 0u64 { count } else { .None } }
+        let gany = if i == 0u64 {
+            match any { .Some(k) => k, .None => bangercore.Key { code: 0u32, mods: 0u8 } }
+        } else {
+            bangercore.Key { code: 0u32, mods: 0u8 }
+        }
+        let m = app_macros_any(a, gany)
+        let effs = bangercore.dispatch(mut a.b, gcmd, m, a.page)
+        for e in move effs { out.push(move e) }
+    }
+    app_fx(mut a, move out)
+}
+
+/// Runs a whole command line with no count.
+pub fn app_run_line(mut a: App, line: str) -> Vec<bangercore.Effect> {
+    app_run_count(mut a, line, .None, .None)
+}
+
+/// Takes one file op if nothing else is running.
+fn app_take_op(mut a: App, move op: bangercore.Op) -> Vec<bangercore.Effect> {
+    if a.busy {
+        a.message = "An operation is already running"
+        a.bad = true
+        return [bangercore.Effect.Notify { text: a.message.clone(), bad: true }]
+    }
+    a.busy = true
+    a.dirty = true
+    [bangercore.Effect.Run { op: move op }]
+}
+
+/// The file op finished, so another may start.
+pub fn app_op_finished(mut a: App) {
+    a.busy = false
+    a.dirty = true
+}
+
+/// Moves the cursor to `path` when it lives in the open folder.
+pub fn app_focus_path(mut a: App, path: str) {
+    let parent = std.path.parent(path.clone()) ?? ""
+    if parent != a.b.here() { return }
+    let col = match a.b.columns.get_view_str(parent) {
+        .Some(c) => c.clone()
+        .None => return
+    }
+    let leaf = std.path.file_name(path.clone()) ?? ""
+    for i in 0..col.entries.len() {
+        if col.entries[i].name == leaf {
+            a.b.move_to(i.to_i64())
+            a.dirty = true
+            return
+        }
+    }
+}
+
+/// Records the progress of a running op for the bottom bar.
+pub fn app_set_progress(mut a: App, p: Option<bangercore.Progress>) {
+    a.progress = p.clone()
+    a.dirty = true
+}
+
+/// A change of window size, so pages and previews match what fits.
+pub fn app_resize(mut a: App, w: f32, h: f32) {
+    let rows = (h / ROW_H - 4.0).to_u64()
+    a.page = if rows < 3u64 { 3u64 } else { rows }
+    let cols = ((w - SIDEBAR_W - APP_INSPECTOR_W) / (ROW_H * 0.6)).to_u64()
+    a.cols = if cols < 10u64 { 10u64 } else if cols > 200u64 { 200u64 } else { cols }.to_u16()
+    a.rows = if a.page > 120u64 { 120u64 } else { a.page }.to_u16()
+}
+
+/// Applies the state-only effects and hands everything else back.
+pub fn app_fx(mut a: App, move effects: Vec<bangercore.Effect>) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = Vec.new()
+    for e in move effects {
+        match move e {
+            .SetSetting { name, value } => app_setting(mut a, name, value)
+            .Console { text, cursor } => app_open_console(mut a, text, cursor)
+            .Confirm { question, op } => {
+                a.question = question
+                a.confirm = .Some(move op)
+                a.dirty = true
+            }
+            .Notify { text, bad } => {
+                a.message = text
+                a.bad = bad
+                a.dirty = true
+                out.push(bangercore.Effect.Redraw)
+            }
+            .Quit { all } => {
+                a.quitting = true
+                out.push(bangercore.Effect.Quit { all })
+            }
+            .Run { op } => {
+                let more = app_take_op(mut a, move op)
+                for m in move more { out.push(move m) }
+            }
+            .Pager { title, text } => {
+                a.message = "not wired yet: pager $title".clone()
+                a.bad = false
+                out.push(bangercore.Effect.Redraw)
+            }
+            .App { command } => {
+                a.message = "not wired yet: ${command.name}"
+                a.bad = false
+                out.push(bangercore.Effect.Redraw)
+            }
+            other => out.push(move other),
+        }
+    }
+    out
+}
+
+/// Stores one setting. `NAME!` with an empty value toggles the value the app holds.
+pub fn app_setting(mut a: App, name: str, value: str) {
+    let toggled = name.ends_with("!") && value.is_empty()
+    let key = if toggled { name[0u64..name.len() - 1u64].clone() } else { name.clone() }
+    let next = if toggled {
+        let cur = a.settings.lookup_str(key.clone()) ?? "false"
+        if cur == "true" { "false" } else { "true" }
+    } else {
+        value.clone()
+    }
+    a.settings.insert(move key, move next)
+    a.dirty = true
+}
+
+fn app_open_console(mut a: App, text: str, cursor: Option<u64>) {
+    let history: Vec<str> = match a.console.clone() {
+        .Some(c) => c.history.clone()
+        .None => Vec.new()
+    }
+    let at = cursor ?? text.len()
+    a.console = .Some(bangercore.Console { text: text.clone(), cursor: at, history: move history, at: .None })
+    a.dirty = true
+}
+
+// ---- messages from the window ------------------------------------------------
+
+/// A click, a view button, or an internal key message.
+pub fn app_msg(mut a: App, move m: Msg) -> Vec<bangercore.Effect> {
+    match move m {
+        .Run { command } => {
+            if app_msg_is_key(command) {
+                let k = app_decode_key(command[2u64..command.len()].clone())
+                app_key(mut a, k)
+            } else if app_msg_is_text(command) {
+                app_text(mut a, command[2u64..command.len()].clone())
+            } else if app_msg_is_internal(command) {
+                Vec.new()
+            } else {
+                app_run_line(mut a, command)
+            }
+        }
+        .Go { path } => {
+            a.b.go(path.clone())
+            a.dirty = true
+            [bangercore.Effect.Load { path }]
+        }
+        .Select { index } => {
+            a.b.move_to(index.to_i64())
+            a.dirty = true
+            Vec.new()
+        }
+        .Open { index } => {
+            a.b.move_to(index.to_i64())
+            app_open_selected(mut a)
+        }
+        .Sort { key } => app_sort(mut a, key),
+        .View { mode } => {
+            a.b.view = mode
+            a.dirty = true
+            [bangercore.Effect.Load { path: a.b.here() }]
+        }
+        .Tick => Vec.new()
+    }
+}
+
+/// Sorts by one header key; clicking the active key reverses the order.
+fn app_sort(mut a: App, key: bangercore.SortKey) -> Vec<bangercore.Effect> {
+    let same = a.b.options.sort == key
+    a.b.options.sort = key
+    if same { a.b.options.reverse = !a.b.options.reverse } else { a.b.options.reverse = false }
+    a.dirty = true
+    [bangercore.Effect.Load { path: a.b.here() }]
+}
+
+/// Enters the selected folder, or hands the selection to the opener.
+fn app_open_selected(mut a: App) -> Vec<bangercore.Effect> {
+    match a.b.enter() {
+        .Some(path) => {
+            a.dirty = true
+            [bangercore.Effect.Load { path }]
+        }
+        .None => {
+            let sel = a.b.selection()
+            if sel.len() == 0u64 { return Vec.new() }
+            [bangercore.Effect.Open { paths: move sel, app: "" }]
+        }
+    }
+}
+
+// ---- drawing ------------------------------------------------------------------
+
+fn app_clip<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { clip_children: true })
+}
+
+fn app_bg<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 1.0)) })
+}
+
+/// The window: bars, favorites, the chosen view, the inspector.
+pub fn app_draw(a: App, mut v: ui.View<Msg>) {
+    let bars = app_bars(a)
+    let bg = app_bg(mut v)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        top_bar(a.b, bars, mut v)
+        v.row("app-main", ui.Box { w: .Fill, h: .Fill, gap: GAP }) { mut v =>
+            sidebar(a.places, a.b.here(), mut v)
+            v.col("app-view", ui.Box { w: .Fill, h: .Fill, style: app_clip(mut v) }) { mut v =>
+                app_view(a, mut v)
+            }
+            v.col("app-side", ui.Box { w: .Fixed { pt: APP_INSPECTOR_W }, h: .Fill, gap: GAP, style: app_clip(mut v) }) { mut v =>
+                app_inspector(a, mut v)
+            }
+        }
+        bottom_bar(a.b, bars, mut v)
+    }
+    v.on_input(|move ev| -> ui.Reply<Msg> {
+        match ev.kind {
+            .Key { key, repeat: _ } => match app_msg_of_key(key, ev.mods) {
+                .Some(m) => .Send(move m),
+                .None => .Pass
+            }
+            .Text { text } => {
+                if text.is_empty() { .Pass } else { .Send(app_text_msg(text.clone())) }
+            }
+            _ => .Pass
+        }
+    })
+}
+
+/// The body of the window in the chosen view.
+fn app_view(a: App, mut v: ui.View<Msg>) {
+    match a.b.view {
+        .List => list(a.b, mut v)
+        .Grid => grid(a.b, a.pool, app_tile(v.width()), mut v)
+        _ => columns(a.b, mut v)
+    }
+}
+
+/// The preview pane, with its own clipped width.
+fn app_inspector(a: App, mut v: ui.View<Msg>) {
+    let image: Option<ui.ImageId> = match app_preview_png(a.preview) {
+        .Some(png) => a.pool.get(png)
+        .None => .None
+    }
+    inspector(a.b.selected(), a.preview, image, mut v)
+}
+
+// ---- image decoding (used by main only) --------------------------------------
+
+/// One decoded image waiting for the pool.
+pub struct AppDecoded { path: str, image: Option<PoolBitmap> }
+
+/// Work shared with the decode worker: paths to decode, results, and a close flag.
+pub struct AppImages {
+    jobs: std.sync.Shared<std.sync.Mutex<Vec<str>>>
+    done: std.sync.Shared<std.sync.Mutex<Vec<AppDecoded>>>
+    closed: std.sync.Shared<std.sync.Mutex<bool>>
+}
+
+pub fn app_images_new() -> AppImages {
+    AppImages {
+        jobs: std.sync.Shared.new_mutex<Vec<str>>(Vec.new())
+        done: std.sync.Shared.new_mutex<Vec<AppDecoded>>(Vec.new())
+        closed: std.sync.Shared.new_mutex<bool>(false)
+    }
+}
+
+/// Another set of handles for the worker.
+pub fn app_images_share(q: AppImages) -> AppImages {
+    AppImages {
+        jobs: std.sync.Shared.share<std.sync.Mutex<Vec<str>>>(q.jobs)
+        done: std.sync.Shared.share<std.sync.Mutex<Vec<AppDecoded>>>(q.done)
+        closed: std.sync.Shared.share<std.sync.Mutex<bool>>(q.closed)
+    }
+}
+
+/// Releases the handles this owner holds. Call once per owner.
+pub fn app_images_release(move q: AppImages) {
+    std.sync.Shared.release_mutex<Vec<str>>(move q.jobs)
+    std.sync.Shared.release_mutex<Vec<AppDecoded>>(move q.done)
+    std.sync.Shared.release_mutex<bool>(move q.closed)
+}
+
+/// Asks for paths to be decoded. The same path is not queued twice.
+pub fn app_images_push(q: AppImages, paths: Vec<str>) {
+    std.sync.Shared.with_mutex<Vec<str>, ()>(q.jobs, |mut jobs| {
+        for p in paths {
+            if !jobs.contains(p.clone()) { jobs.push(p.clone()) }
+        }
+    })
+}
+
+/// Takes one path to decode, or nothing while the queue is empty.
+pub fn app_images_pop(q: AppImages) -> Option<str> {
+    std.sync.Shared.with_mutex<Vec<str>, Option<str>>(q.jobs, |mut jobs| {
+        if jobs.is_empty() { return .None }
+        try { Option.Some(jobs.remove(0u64)?) } catch { std.NotFound {} => Option.None }
+    })
+}
+
+/// Takes every finished decode.
+pub fn app_images_take(q: AppImages) -> Vec<AppDecoded> {
+    std.sync.Shared.with_mutex<Vec<AppDecoded>, Vec<AppDecoded>>(q.done, |mut done| {
+        std.mem.take(mut done)
+    })
+}
+
+/// True after the app asked the worker to stop.
+pub fn app_images_closed(q: AppImages) -> bool {
+    std.sync.Shared.with_mutex<bool, bool>(q.closed, |c| c)
+}
+
+/// Asks the worker to stop; the caller joins it afterwards.
+pub fn app_images_close(move q: AppImages) {
+    std.sync.Shared.with_mutex<bool, ()>(q.closed, |mut c| { c = true })
+    app_images_release(move q)
+}
+
+/// Offers one decode result to the pool.
+pub fn app_images_offer(mut p: ImagePool, move d: AppDecoded) {
+    p.offer(d.path, APP_EDGE, move d.image)
+}
+
+/// Decodes one image file down to at most `edge` pixels. `.None` when it cannot be read.
+pub fn app_decode_file(path: str, edge: u32) -> Option<PoolBitmap> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, APP_IMAGE_BYTES)? } catch { std.sys.IoError { .. } => return .None }
+    let img = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
+    let w = img.w
+    let h = img.h
+    if w == 0u32 || h == 0u32 { return .None }
+    let long: u32 = if w > h { w } else { h }
+    if long <= edge {
+        return .Some(PoolBitmap { w: w.to_u64(), h: h.to_u64(), rgba: img.pixels })
+    }
+    let sw = edge.to_f64() / w.to_f64()
+    let sh = edge.to_f64() / h.to_f64()
+    let scale = if sw < sh { sw } else { sh }
+    let nw: u32 = app_at_edge(w.to_f64() * scale)
+    let nh: u32 = app_at_edge(h.to_f64() * scale)
+    let small = try { image.resize(img, nw, nh)? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
+    .Some(PoolBitmap { w: nw.to_u64(), h: nh.to_u64(), rgba: small.pixels })
+}
+
+fn app_at_edge(v: f64) -> u32 {
+    let n = v.to_u32()
+    if n < 1u32 { 1u32 } else { n }
+}

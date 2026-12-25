@@ -1,4 +1,69 @@
 /// Favorites and drives.
 namespace rbgui
 
-pub fn sidebar(_places: Vec<rbcore.Place>, _here: str, mut v: ui.View<Msg>) { v.label("") }
+/// Labels longer than this many bytes are cut and end in an ellipsis.
+priv const sidebar_label_max: u64 = 24
+
+/// Index of the place to highlight: the one at `here`, else the deepest place that contains it.
+pub fn current_index(places: Vec<rbcore.Place>, here: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..places.len() {
+        let p = places[i].path.clone()
+        if p == here { return .Some(i) }
+        if sidebar_contains(p.clone(), here) && p.len() >= best_len {
+            best = .Some(i)
+            best_len = p.len()
+        }
+    }
+    best
+}
+
+/// Whether `p` is `here` or one of its parent folders. `/home/a` does not contain `/home/ab`.
+fn sidebar_contains(p: str, here: str) -> bool {
+    if p == here { return true }
+    let base = if p.ends_with("/") { p.clone() } else { "$p/" }
+    here.starts_with(base)
+}
+
+/// Cuts a long label at a character boundary and adds an ellipsis.
+fn sidebar_shorten(s: str) -> str {
+    if s.len() <= sidebar_label_max { return s.clone() }
+    let cut = sidebar_label_max - 1
+    while !s.is_char_boundary(cut) { cut = cut - 1 }
+    "${s[0..cut]}…"
+}
+
+/// Places under their group heading. Each group gets one heading, in the order first seen.
+pub fn sidebar(places: Vec<rbcore.Place>, here: str, mut v: ui.View<Msg>) {
+    let current = current_index(places.clone(), here)
+    let heading = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)) })
+    let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)) })
+    let free_style = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: GAP, pad: ui.Insets.xy(GAP * 0.5, GAP * 0.5) }) { mut v =>
+        for first in 0..places.len() {
+            let group = places[first].group.clone()
+            let seen = false
+            for j in 0..first {
+                if places[j].group == group { seen = true }
+            }
+            if seen { continue }
+            v.col("g${first}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text_box("heading", group, .Fill, .Hug, heading)
+                for i in 0..places.len() {
+                    if places[i].group != group { continue }
+                    let on = if current is .Some(c) { c == i } else { false }
+                    let bg: Option<ui.Color> = if on { .Some(ui.Color.from_rgb(RAISED, 1.0)) } else { .None }
+                    let st = v.style(ui.Style { bg: bg, radius: RADIUS, pad: ui.Insets.xy(GAP * 0.5, 0.0) })
+                    v.row("p${i}", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, gap: GAP * 0.5, style: st }) { mut v =>
+                        v.text_box("name", sidebar_shorten(places[i].label.clone()), .Fill, .Hug, name)
+                        if places[i].free is .Some(bytes) {
+                            v.text_box("free", rbcore.human_size(bytes), .Hug, .Hug, free_style)
+                        }
+                    }
+                    v.on_click(Msg.Go { path: places[i].path.clone() })
+                }
+            }
+        }
+    }
+}

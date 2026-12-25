@@ -1,0 +1,80 @@
+/// Tests for the sidebar.
+namespace rbgui
+
+priv struct sidebar_test_State { places: Vec<rbcore.Place>, here: str, clicked: str }
+
+priv fn sidebar_test_draw(s: sidebar_test_State, mut v: ui.View<Msg>) {
+    sidebar(s.places.clone(), s.here.clone(), mut v)
+}
+
+priv fn sidebar_test_on(mut s: sidebar_test_State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Go { path } { s.clicked = path }
+    cmds
+}
+
+priv fn sidebar_test_plc(path: str, group: str) -> rbcore.Place {
+    rbcore.Place { label: path.clone(), path: path.clone(), group: group.clone() }
+}
+
+priv fn sidebar_test_drive(path: str, group: str, free: u64) -> rbcore.Place {
+    rbcore.Place { label: path.clone(), path: path.clone(), group: group.clone(), free: .Some(free) }
+}
+
+/// Every text node in the built view, empty ones included, joined with `|`.
+priv fn sidebar_test_texts(places: Vec<rbcore.Place>, here: str) -> str {
+    let v = ui.View.empty<Msg>(320.0, 600.0)
+    sidebar(places, here, mut v)
+    v.finish_build()
+    let out = ""
+    for node in 0..v.node_count() {
+        if v.decl.kind[node] == ui.engine.Kind.Text {
+            let at = v.decl.text_at[node].to_u64()
+            let len = v.decl.text_len[node].to_u64()
+            out = "$out${std.bytes.to_str(v.decl.bytes[at..(at + len)]) ?? ""}|"
+        }
+    }
+    out
+}
+
+test "current_index picks the exact match and not a longer sibling" {
+    let ps = [sidebar_test_plc("/", "Favorites"), sidebar_test_plc("/home/a", "Favorites"), sidebar_test_plc("/home/ab", "Favorites")].to_vec()
+    assert current_index(ps.clone(), "/home/a") == .Some(1)
+    assert current_index(ps.clone(), "/home/ab") == .Some(2)
+}
+
+test "current_index falls back to the deepest place that contains here" {
+    let ps = [sidebar_test_plc("/", "Favorites"), sidebar_test_plc("/home", "Favorites"), sidebar_test_plc("/home/a", "Favorites")].to_vec()
+    assert current_index(ps.clone(), "/home/a/src") == .Some(2)
+    assert current_index(ps.clone(), "/home/ab") == .Some(1)
+    assert current_index(ps.clone(), "/tmp") == .Some(0)
+    assert current_index([sidebar_test_plc("/home/a", "Favorites")].to_vec(), "/home/ab") == .None
+}
+
+test "sidebar shows one heading per group, in first-seen order" {
+    // No free bytes here: human_size may be a stub, so this test never reads its output.
+    let ps = [sidebar_test_plc("/a", "Favorites"), sidebar_test_plc("/mnt/x", "Devices"), sidebar_test_plc("/c", "Favorites")].to_vec()
+    assert sidebar_test_texts(ps, "/") == "Favorites|/a|/c|Devices|/mnt/x|"
+}
+
+test "free space appears only for places that have it" {
+    let without = sidebar_test_texts([sidebar_test_plc("/a", "Devices")].to_vec(), "/")
+    let with_free = sidebar_test_texts([sidebar_test_drive("/a", "Devices", 2048)].to_vec(), "/")
+    assert with_free != without
+}
+
+test "a long label is shortened and keeps its free space" {
+    let long = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+    let all = sidebar_test_texts([sidebar_test_drive(long, "Devices", 2048)].to_vec(), "/")
+    assert !all.contains(long)
+    assert all.contains("…|")
+    assert sidebar_test_texts([sidebar_test_drive(long, "Devices", 2048)].to_vec(), "/").len() > sidebar_test_texts([sidebar_test_plc(long, "Devices")].to_vec(), "/").len()
+}
+
+test "clicking a place sends Go with its path" {
+    let s = sidebar_test_State { places: [sidebar_test_plc("/a", "Favorites"), sidebar_test_plc("/b", "Favorites")].to_vec(), here: "/", clicked: "" }
+    let w = ui.Scene.open<Msg>(64, 320.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, sidebar_test_draw)
+    w.input_with(mut s, .Activate { id: ui.key("sidebar").child("g0").child("p1") }, sidebar_test_draw, sidebar_test_on)
+    assert s.clicked == "/b"
+}

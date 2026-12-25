@@ -70,9 +70,9 @@ test "row_state makes the cursor, marks and visual range look different from pla
 test "sort_label marks the active key with its direction" {
     let o = rbcore.ListOptions { sort: .Size }
     assert sort_label("Name", .Natural, o) == "Name"
-    assert sort_label("Size", .Size, o) == "Size ^"
-    o.reverse = true
     assert sort_label("Size", .Size, o) == "Size v"
+    o.reverse = true
+    assert sort_label("Size", .Size, o) == "Size ^"
 }
 
 test "date_text formats nanoseconds since the epoch in UTC" {

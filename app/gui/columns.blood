@@ -71,9 +71,11 @@ pub fn row_state(b: rbcore.Browser, path: str, index: u64, cursor: u64) -> RowSt
 }
 
 /// A header label; the active sort key gets `^` (ascending) or `v` (descending).
+/// Size and dates start with the largest or newest, so `reverse` turns those ascending.
 pub fn sort_label(name: str, key: rbcore.SortKey, o: rbcore.ListOptions) -> str {
     if key != o.sort { return name.clone() }
-    if o.reverse { "$name v" } else { "$name ^" }
+    let down = key != .Natural && key != .Basename && key != .Type && key != .Extension
+    if o.reverse != down { "$name v" } else { "$name ^" }
 }
 
 /// `YYYY-MM-DD HH:MM` in UTC, from nanoseconds since the epoch.

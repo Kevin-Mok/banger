@@ -1,0 +1,248 @@
+namespace banger
+
+// Pager, hint, task and choice values are built by hand, so a test never depends on another card.
+
+fn overlay_test_span(text: str) -> bangercore.Span { bangercore.Span { text: text.clone() } }
+
+fn overlay_test_line(text: str) -> Vec<bangercore.Span> {
+    let line = Vec.new()
+    line.push(overlay_test_span(text))
+    line
+}
+
+fn overlay_test_pager(title: str, lines: Vec<Vec<bangercore.Span>>) -> Pager {
+    Pager { title: title.clone(), lines: lines.clone(), top: 0u64, left: 0u64 }
+}
+
+/// `n` plain lines named `L0.` to `L(n-1).`, so no number is a prefix of another.
+fn overlay_test_lines(n: u64) -> Vec<Vec<bangercore.Span>> {
+    let lines = Vec.new()
+    for i in 0..n { lines.push(overlay_test_line("L${i}.")) }
+    lines
+}
+
+fn overlay_test_hint(key: str, command: str) -> (str, str) { (key.clone(), command.clone()) }
+
+fn overlay_test_task(title: str, done: u64, total: u64, failed: str) -> TaskRow {
+    TaskRow {
+        title: title.clone(),
+        progress: bangercore.Progress { done: done, total: total, path: "/tmp/x".clone() },
+        failed: failed.clone(),
+    }
+}
+
+fn overlay_test_choice(command: str, label: str, flags: str) -> bangercore.Choice {
+    bangercore.Choice { command: command.clone(), label: label.clone(), flags: flags.clone() }
+}
+
+/// Draws `body` on a fresh test screen of `cols` by `rows`.
+fn overlay_test_screen(cols: u16, rows: u16, body: |mut tui.View<Msg>| -> ()) -> tui.TestApp<Msg> {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.draw { mut v => body(mut v) }
+    app
+}
+
+test "pager_move down and up move one line and stop at the top" {
+    let p = overlay_test_pager("t", overlay_test_lines(100u64))
+    let closed = Pager.apply(mut p, "pager_move down=1", 10u64)
+    assert !closed
+    assert p.top == 1u64
+    let closed_up = Pager.apply(mut p, "pager_move up=1", 10u64)
+    assert !closed_up
+    assert p.top == 0u64
+    let closed_zero = Pager.apply(mut p, "pager_move up=1", 10u64)
+    assert !closed_zero
+    assert p.top == 0u64
+}
+
+test "a count of pages moves by whole pages and stops at the last page" {
+    let p = overlay_test_pager("t", overlay_test_lines(100u64))
+    let closed = Pager.apply(mut p, "pager_move down=2.0 pages=True", 10u64)
+    assert !closed
+    assert p.top == 20u64
+    let late = Pager.apply(mut p, "pager_move down=99 pages=True", 10u64)
+    assert !late
+    assert p.top == 90u64
+}
+
+test "to=0 goes to the top and to=-1 goes to the last page" {
+    let p = overlay_test_pager("t", overlay_test_lines(100u64))
+    Pager.apply(mut p, "pager_move to=-1", 10u64)
+    assert p.top == 90u64
+    Pager.apply(mut p, "pager_move to=0", 10u64)
+    assert p.top == 0u64
+    Pager.apply(mut p, "pager_move to=7", 10u64)
+    assert p.top == 7u64
+}
+
+test "left and right move across and stop at the left edge" {
+    let p = overlay_test_pager("t", overlay_test_lines(4u64))
+    Pager.apply(mut p, "pager_move right=4", 2u64)
+    assert p.left == 4u64
+    Pager.apply(mut p, "pager_move left=4", 2u64)
+    assert p.left == 0u64
+    Pager.apply(mut p, "pager_move left=9", 2u64)
+    assert p.left == 0u64
+}
+
+test "pager_close closes and an unknown command changes nothing" {
+    let p = overlay_test_pager("t", overlay_test_lines(4u64))
+    Pager.apply(mut p, "pager_move down=1", 2u64)
+    assert !Pager.apply(mut p, "pager_move sideways=1", 2u64)
+    assert p.top == 1u64 && p.left == 0u64
+    assert Pager.apply(mut p, "pager_close", 2u64)
+    assert p.top == 1u64
+    assert !Pager.apply(mut p, "quit", 2u64)
+    assert !Pager.apply(mut p, "", 2u64)
+}
+
+test "hostile pager_move arguments move nothing and never crash" {
+    let p = overlay_test_pager("t", overlay_test_lines(100u64))
+    Pager.apply(mut p, "pager_move down=abc", 10u64)
+    Pager.apply(mut p, "pager_move down=-5", 10u64)
+    Pager.apply(mut p, "pager_move down=999999999999999999999999", 10u64)
+    Pager.apply(mut p, "pager_move down=\u{1b}[31m4", 10u64)
+    Pager.apply(mut p, "pager_move to=\u{7}9", 10u64)
+    Pager.apply(mut p, "pager_move right=\u{202e}3", 10u64)
+    assert p.top == 0u64 && p.left == 0u64
+}
+
+test "the pager draws its title and only the lines the screen holds" {
+    let p = overlay_test_pager("many", overlay_test_lines(1000u64))
+    let app = overlay_test_screen(40, 6) { mut v => draw_pager(p, mut v) }
+    assert app.row(0).contains("many")
+    assert app.contains("L0.")
+    assert app.contains("L4.")
+    assert !app.contains("L5.")
+    assert !app.contains("L500.")
+}
+
+test "the pager scrolls down and across" {
+    let p = overlay_test_pager("t", overlay_test_lines(1000u64))
+    p.top = 2u64
+    let app = overlay_test_screen(40, 6) { mut v => draw_pager(p, mut v) }
+    assert app.row(1).contains("L2.")
+    assert !app.contains("L1.")
+
+    let wide = overlay_test_pager("t", [overlay_test_line("123456789")])
+    wide.left = 4u64
+    let scrolled = overlay_test_screen(20, 2) { mut v => draw_pager(wide, mut v) }
+    assert scrolled.row(1) == "56789"
+}
+
+test "a pager with no lines still draws its title" {
+    let p = overlay_test_pager("empty", [])
+    let app = overlay_test_screen(20, 1) { mut v => draw_pager(p, mut v) }
+    assert app.row(0).contains("empty")
+}
+
+test "the pager strips escape codes from its title and lines" {
+    let p = overlay_test_pager("pager \u{1b}[31mred", [overlay_test_line("x\u{1b}[2Jy\u{9b}2J")])
+    let app = overlay_test_screen(40, 3) { mut v => draw_pager(p, mut v) }
+    assert app.contains("pager red")
+    assert app.contains("xy")
+    assert !app.contains("\u{1b}")
+    assert !app.contains("\u{9b}")
+}
+
+test "the pager keeps span colours" {
+    let plain = Vec.new()
+    plain.push(bangercore.Span { text: "a".clone() })
+    plain.push(bangercore.Span { text: "b".clone() })
+    let lines = Vec.new()
+    lines.push(plain)
+    let p = overlay_test_pager("t", lines)
+    let calm = overlay_test_screen(20, 2) { mut v => draw_pager(p, mut v) }
+
+    let coloured = Vec.new()
+    coloured.push(bangercore.Span { text: "a".clone() })
+    coloured.push(bangercore.Span { text: "b".clone(), fg: 0x01ff_0000u32, bold: true })
+    let lines2 = Vec.new()
+    lines2.push(coloured)
+    let p2 = overlay_test_pager("t", lines2)
+    let bright = overlay_test_screen(20, 2) { mut v => draw_pager(p2, mut v) }
+    assert bright.ansi_str() != calm.ansi_str()
+}
+
+test "hints use the columns that fit and say how many are left out" {
+    let hints = Vec.new()
+    hints.push(overlay_test_hint("j", "move down=1"))
+    hints.push(overlay_test_hint("k", "move up=1"))
+    hints.push(overlay_test_hint("gg", "go top"))
+    let app = overlay_test_screen(30, 1) { mut v => draw_hints(hints, mut v) }
+    assert app.contains("j:move down=1")
+    assert app.contains("+2 more")
+    assert !app.contains("move up=1")
+}
+
+test "hints show every entry when they fit" {
+    let hints = Vec.new()
+    hints.push(overlay_test_hint("j", "move down=1"))
+    hints.push(overlay_test_hint("k", "move up=1"))
+    let app = overlay_test_screen(80, 1) { mut v => draw_hints(hints, mut v) }
+    assert app.row(0).contains("j:move down=1")
+    assert app.row(0).contains("k:move up=1")
+    assert !app.contains("more")
+}
+
+test "hostile hints stay safe" {
+    let hints = Vec.new()
+    hints.push(overlay_test_hint("j\u{1b}[31m", "move\u{9b}2Jdown"))
+    let app = overlay_test_screen(80, 1) { mut v => draw_hints(hints, mut v) }
+    assert app.contains("j:move")
+    assert app.contains("down")
+    assert !app.contains("\u{1b}")
+    assert !app.contains("\u{9b}")
+}
+
+test "tasks draw only the rows the screen holds and follow the cursor" {
+    let rows = Vec.new()
+    for i in 0..10u64 { rows.push(overlay_test_task("job ${i}", i, 10u64, "")) }
+    let app = overlay_test_screen(40, 3) { mut v => draw_tasks(rows, 5u64, mut v) }
+    assert !app.contains("job 2")
+    assert app.contains("job 3")
+    assert app.contains("job 5")
+    assert !app.contains("job 6")
+}
+
+test "tasks show progress and a failure in another style" {
+    let rows = Vec.new()
+    rows.push(overlay_test_task("copy a", 1u64, 4u64, ""))
+    rows.push(overlay_test_task("copy b", 2u64, 4u64, "Permission denied"))
+    let app = overlay_test_screen(60, 2) { mut v => draw_tasks(rows, 0u64, mut v) }
+    assert app.contains("1/4")
+    assert app.contains("2/4")
+    assert app.contains("Permission denied")
+    let calm = Vec.new()
+    calm.push(overlay_test_task("copy a", 1u64, 4u64, ""))
+    calm.push(overlay_test_task("copy b", 2u64, 4u64, ""))
+    let quiet = overlay_test_screen(60, 2) { mut v => draw_tasks(calm, 0u64, mut v) }
+    assert quiet.ansi_str() != app.ansi_str()
+}
+
+test "choices are numbered and fall back to the command" {
+    let rows = Vec.new()
+    rows.push(overlay_test_choice("vim", "Edit", ""))
+    rows.push(overlay_test_choice("mpv", "", "f"))
+    let app = overlay_test_screen(40, 4) { mut v => draw_choices(rows, mut v) }
+    assert app.contains("0: Edit")
+    assert app.contains("1: mpv")
+    assert app.contains("[f]")
+}
+
+test "hostile choices stay safe" {
+    let rows = Vec.new()
+    rows.push(overlay_test_choice("rm", "a\u{1b}[31mb", ""))
+    let app = overlay_test_screen(40, 1) { mut v => draw_choices(rows, mut v) }
+    assert app.contains("ab")
+    assert !app.contains("\u{1b}")
+}
+
+test "no tasks or choices draws nothing" {
+    let none = Vec.new()
+    let tasks = overlay_test_screen(20, 3) { mut v => draw_tasks(none, 0u64, mut v) }
+    let no_choices = Vec.new()
+    let choices = overlay_test_screen(20, 3) { mut v => draw_choices(no_choices, mut v) }
+    assert tasks.row(0) == "" && tasks.row(2) == ""
+    assert choices.row(0) == "" && choices.row(2) == ""
+}

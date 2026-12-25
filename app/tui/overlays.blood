@@ -1,0 +1,341 @@
+/// Pager, key hints, tasks and the program list.
+namespace banger
+
+/// A pager over styled lines, scrolled to `top` and `left`.
+pub struct Pager { title: str, lines: Vec<Vec<bangercore.Span>>, top: u64, left: u64 }
+
+/// The largest step one `pager_move` may take, so arithmetic cannot overflow.
+const OVERLAY_STEP: u64 = 1099511627776u64
+
+/// Applies one `pager_move` or `pager_close` command. Returns true when the pager should close.
+pub fn Pager.apply(mut p: Pager, command: str, page: u64) -> bool {
+    let words = std.text.split_whitespace(command)
+    if words.len() == 0u64 { return false }
+    if words[0] == "pager_close" { return true }
+    if words[0] != "pager_move" { return false }
+    let page_n = if page == 0u64 { 1u64 } else { page }
+    let count = p.lines.len()
+    let max_top = if count > page_n { count - page_n } else { 0u64 }
+    let pages = overlay_flag(words, "pages")
+    for i in 1..words.len() {
+        match overlay_pair(words[i]) {
+            .Some(pair) => {
+                let key = pair.0
+                let value = pair.1
+                if key == "down" || key == "up" {
+                    match overlay_units(value) {
+                        .Some(units) => {
+                            let mult = if pages { page_n.to_i64() } else { 1i64 }
+                            let step = (units * mult) / 1000i64
+                            let delta = if key == "up" { 0i64 - step } else { step }
+                            p.top = overlay_move_top(p.top, delta, max_top)
+                        }
+                        .None => ()
+                    }
+                } else if key == "left" || key == "right" {
+                    match overlay_units(value) {
+                        .Some(units) => {
+                            let step = units / 1000i64
+                            let delta = if key == "left" { 0i64 - step } else { step }
+                            p.left = overlay_move_left(p.left, delta)
+                        }
+                        .None => ()
+                    }
+                } else if key == "to" {
+                    match overlay_int(value) {
+                        .Some(to) => {
+                            p.top = if to < 0i64 {
+                                max_top
+                            } else if to.to_u64() > max_top {
+                                max_top
+                            } else {
+                                to.to_u64()
+                            }
+                        }
+                        .None => ()
+                    }
+                } else {
+                    ()
+                }
+            }
+            .None => ()
+        }
+    }
+    false
+}
+
+/// Draws `p.title` on the first row, then the lines the screen holds.
+pub fn draw_pager(p: Pager, mut v: tui.View<Msg>) {
+    let rows = v.height().to_u64()
+    v.col(width: .Fill, height: .Fill) { v =>
+        v.text_untrusted(p.title, width: .Fill, height: .fixed(1), cut: .Right, bold: true)
+        if rows > 1u64 {
+            let first = if p.top >= p.lines.len() { p.lines.len() } else { p.top }
+            let count = p.lines.len()
+            let end = if first + (rows - 1u64) > count { count } else { first + rows - 1u64 }
+            for i in first..end {
+                overlay_line(mut v, p.lines[i], p.left)
+            }
+        }
+    }
+}
+
+/// Draws one row of `key:command` hints.
+pub fn draw_hints(hints: Vec<(str, str)>, mut v: tui.View<Msg>) {
+    let cols = v.width().to_u64()
+    v.text_untrusted(overlay_hints(hints, cols), width: .Fill, height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(8))
+}
+
+/// One running task.
+pub struct TaskRow {
+    title: str
+    progress: bangercore.Progress
+    failed: str
+}
+
+/// Draws the task rows the screen holds, with `cursor` highlighted.
+pub fn draw_tasks(rows: Vec<TaskRow>, cursor: u64, mut v: tui.View<Msg>) {
+    let height = v.height().to_u64()
+    let count = rows.len()
+    v.col(width: .Fill, height: .Fill) { v =>
+        if height > 0u64 && count > 0u64 {
+            let first = if cursor >= height { cursor - height + 1u64 } else { 0u64 }
+            let end = if first + height > count { count } else { first + height }
+            for i in first..end {
+                let selected = i == cursor
+                let background = if selected { tui.Color.ansi(8) } else { tui.Color.default() }
+                v.row(width: .Fill, height: .fixed(1)) { v =>
+                    v.text_untrusted(rows[i].title, width: .Fill, height: .fixed(1), cut: .Right, background: background, bold: selected)
+                    v.text("${rows[i].progress.done}/${rows[i].progress.total}", width: .fixed(14), height: .fixed(1), cut: .Right, align: .End, background: background)
+                    if rows[i].failed.len() > 0u64 {
+                        v.text_untrusted(rows[i].failed, width: .fixed(32), height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(1), background: background)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the programs `open_with` can choose from.
+pub fn draw_choices(rows: Vec<bangercore.Choice>, mut v: tui.View<Msg>) {
+    let height = v.height().to_u64()
+    let count = rows.len()
+    let end = if height > count { count } else { height }
+    v.col(width: .Fill, height: .Fill) { v =>
+        for i in 0..end {
+            v.row(width: .Fill, height: .fixed(1)) { v =>
+                v.text("${i}:", width: .fixed(4), height: .fixed(1), align: .End, cut: .Right)
+                v.text(" ", width: .fixed(1), height: .fixed(1))
+                if rows[i].label.len() > 0u64 {
+                    v.text_untrusted(rows[i].label, width: .Fill, height: .fixed(1), cut: .Right)
+                } else {
+                    v.text_untrusted(rows[i].command, width: .Fill, height: .fixed(1), cut: .Right)
+                }
+                if rows[i].flags.len() > 0u64 {
+                    v.text_untrusted("  [${rows[i].flags}]", width: .fixed(10), height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(8))
+                }
+            }
+        }
+    }
+}
+
+/// Splits `key=value` once; a bare word has no pair.
+priv fn overlay_pair(word: str) -> Option<(str, str)> {
+    try {
+        let at = std.text.find(word, "=")?
+        Option.Some((word[0..at].clone(), word[at + 1u64..word.len()].clone()))
+    } catch { std.NotFound { .. } => Option.None }
+}
+
+/// Whether any word in `words` is `name` set to true, as `pages=True`.
+priv fn overlay_flag(words: Vec<str>, name: str) -> bool {
+    for i in 0..words.len() {
+        match overlay_pair(words[i]) {
+            .Some(pair) => {
+                if pair.0 == name && (pair.1 == "True" || pair.1 == "true" || pair.1 == "1") { return true }
+            }
+            .None => ()
+        }
+    }
+    false
+}
+
+/// A non-negative decimal number in thousandths: `1` is 1000, `0.5` is 500, `1.0` is 1000.
+/// Anything malformed, negative, escaped or absurd is not a value, so nothing moves.
+priv fn overlay_units(text: str) -> Option<i64> {
+    let t = std.text.trim(text)
+    if t.len() == 0u64 { return Option.None }
+    let parts = std.text.split(t, ".")
+    if parts.len() > 2u64 { return Option.None }
+    match overlay_digits(parts[0]) {
+        .Some(whole) => {
+            let frac = if parts.len() == 2u64 {
+                match overlay_fraction(parts[1]) { .Some(f) => f, .None => return Option.None }
+            } else {
+                0u64
+            }
+            let capped = if whole > OVERLAY_STEP { OVERLAY_STEP } else { whole }
+            Option.Some(capped.to_i64() * 1000i64 + frac.to_i64())
+        }
+        .None => Option.None,
+    }
+}
+
+/// A non-negative integer made of decimal digits only.
+priv fn overlay_digits(text: str) -> Option<u64> {
+    if text.len() == 0u64 { return Option.None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return Option.None }
+    }
+    try { Option.Some(std.text.parse_u64(text)?) } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+}
+
+/// The first three digits of a fraction, right-padded: `5` is 500, `05` is 50, `1234` is 123.
+priv fn overlay_fraction(text: str) -> Option<u64> {
+    if text.len() == 0u64 { return Option.None }
+    let kept = if text.len() > 3u64 { 3u64 } else { text.len() }
+    for i in 0..kept {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return Option.None }
+    }
+    let digits = match overlay_digits(text[0..kept]) { .Some(d) => d, .None => return Option.None }
+    let pad = 3u64 - kept
+    let scale = if pad == 0u64 { 1u64 } else if pad == 1u64 { 10u64 } else { 100u64 }
+    Option.Some(digits * scale)
+}
+
+/// A signed integer, for `to=`.
+priv fn overlay_int(text: str) -> Option<i64> {
+    let t = std.text.trim(text)
+    if t.len() == 0u64 { return Option.None }
+    try { Option.Some(std.text.parse_i64(t)?) } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+}
+
+/// Moves `top` by `delta`, clamped to `0..=max_top`.
+priv fn overlay_move_top(top: u64, delta: i64, max_top: u64) -> u64 {
+    let bound = OVERLAY_STEP.to_i64()
+    let d = if delta > bound { bound } else if delta < 0i64 - bound { 0i64 - bound } else { delta }
+    let want = top.to_i64() + d
+    if want < 0i64 {
+        0u64
+    } else if want > max_top.to_i64() {
+        max_top
+    } else {
+        want.to_u64()
+    }
+}
+
+/// Moves `left` by `delta`, never past the left edge.
+priv fn overlay_move_left(left: u64, delta: i64) -> u64 {
+    let bound = OVERLAY_STEP.to_i64()
+    let d = if delta > bound { bound } else if delta < 0i64 - bound { 0i64 - bound } else { delta }
+    let want = left.to_i64() + d
+    if want < 0i64 { 0u64 } else { want.to_u64() }
+}
+
+/// Draws one pager line, dropping the first `left` cells and sanitizing text a tool wrote.
+priv fn overlay_line(mut v: tui.View<Msg>, line: Vec<bangercore.Span>, left: u64) {
+    let plain = overlay_text(line)
+    if left > 0u64 {
+        let at = overlay_skip(plain, left)
+        v.text_untrusted(plain[at..plain.len()], width: .Fill, height: .fixed(1), cut: .Right)
+        return
+    }
+    if overlay_clean(line) {
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            for i in 0..line.len() {
+                v.span(line[i].text, tui.Style {
+                    foreground: overlay_color(line[i]),
+                    bold: line[i].bold,
+                    italic: line[i].italic,
+                })
+            }
+        }
+    } else {
+        v.text_untrusted(plain, width: .Fill, height: .fixed(1), cut: .Right)
+    }
+}
+
+/// Whether every span is free of terminal hazards, so only clean text reaches `View.span`.
+priv fn overlay_clean(line: Vec<bangercore.Span>) -> bool {
+    for i in 0..line.len() {
+        if terminal.has_term_hazard(line[i].text) { return false }
+    }
+    true
+}
+
+/// One pager line as plain text, for the sanitized fallback and for measuring.
+priv fn overlay_text(line: Vec<bangercore.Span>) -> str {
+    let out = std.text.with_capacity(80u64)
+    for i in 0..line.len() { out.push(line[i].text) }
+    out
+}
+
+/// `Span.fg` is `0x01RRGGBB`; `0` keeps the terminal's own colour.
+priv fn overlay_color(span: bangercore.Span) -> tui.Color {
+    if span.fg == 0u32 { return tui.Color.default() }
+    tui.Color.hex(span.fg & 0x00ff_ffffu32)
+}
+
+/// The byte offset where `cells` display cells end, always on a cluster boundary.
+priv fn overlay_skip(text: str, cells: u64) -> u64 {
+    let end = text.len()
+    let at = loop (i: u64 = 0u64, w: u64 = 0u64) {
+        if i >= end || w >= cells { break i }
+        let cluster = std.text.cluster_bounded(text, i, end)
+        if cluster.end <= i { break i }
+        let width = ui.tokens.str_width_range_with(text, i, cluster.end, ui.tokens.WidthMethod.Unicode, 0u64)
+        continue(cluster.end, w + width)
+    }
+    at
+}
+
+/// The hint row, using the entries that fit and counting the rest: `j:close  +3 more`.
+priv fn overlay_hints(hints: Vec<(str, str)>, cols: u64) -> str {
+    let count = hints.len()
+    let row = loop (k: u64 = count) {
+        let prefix = overlay_hint_prefix(hints, k)
+        let left = count - k
+        let suffix = if left > 0u64 { "  +${left} more" } else { "" }
+        if overlay_width(prefix) + overlay_width(suffix) <= cols {
+            break overlay_join(prefix, suffix)
+        }
+        if k == 0u64 {
+            break overlay_join(prefix, suffix)
+        }
+        continue(k - 1u64)
+    }
+    row
+}
+
+/// The first `count` hint entries joined by two spaces.
+priv fn overlay_hint_prefix(hints: Vec<(str, str)>, count: u64) -> str {
+    let out = std.text.with_capacity(128u64)
+    for i in 0..count {
+        if i > 0u64 { out.push("  ") }
+        out.push(hints[i].0)
+        out.push(":")
+        out.push(hints[i].1)
+    }
+    out
+}
+
+/// Two pieces of the hint row joined without a gap.
+priv fn overlay_join(a: str, b: str) -> str {
+    let out = std.text.with_capacity(a.len() + b.len())
+    out.push(a)
+    out.push(b)
+    out
+}
+
+/// Display width of `s` in terminal cells.
+priv fn overlay_width(s: str) -> u64 {
+    ui.tokens.str_width_with(s, ui.tokens.WidthMethod.Unicode)
+}

@@ -1,0 +1,152 @@
+namespace rbgui
+
+// Browsers are built by hand: core's Browser methods are still stubs in this worktree.
+
+fn columns_test_browser_at(path: str, n: u64, cursor: u64) -> rbcore.Browser {
+    let cols = Map.new()
+    let es: Vec<rbcore.Entry> = Vec.new()
+    for i in 0..n {
+        es.push(rbcore.Entry { name: "f${i}", kind: .File, size: i })
+    }
+    cols.insert(path.clone(), rbcore.Column { path: path.clone(), entries: es, cursor, loaded: true })
+    let root: Vec<rbcore.Entry> = [rbcore.Entry { name: "big", kind: .Dir }]
+    cols.insert("/", rbcore.Column { path: "/", entries: root, loaded: true })
+    rbcore.Browser {
+        tabs: [rbcore.Tab { path: path.clone() }]
+        columns: cols
+        marked: Set.new()
+        tagged: Map.new()
+        options: rbcore.ListOptions {}
+    }
+}
+
+test "chain lists the root and each ancestor down to the open folder" {
+    assert chain("/") == ["/"]
+    assert chain("/a/b") == ["/", "/a", "/a/b"]
+}
+
+test "child_path joins a name to a folder without a double slash at the root" {
+    assert child_path("/", "x") == "/x"
+    assert child_path("/a", "b") == "/a/b"
+}
+
+test "visible gives 23 rows of 100000 from the top and clamps at the end" {
+    let a = visible(100000u64, 0u64, 600.0)
+    assert a.first == 0u64
+    assert a.end == 23u64
+    assert a.count == 100000u64
+    let b = visible(100000u64, 99990u64, 600.0)
+    assert b.first == 99990u64
+    assert b.end == 100000u64
+    assert visible(3u64, 0u64, 600.0).end == 3u64
+}
+
+test "status says loading, empty or the error, and is blank for a loaded folder" {
+    let c = rbcore.Column { path: "/a" }
+    assert status(c) == "Loading..."
+    c.loaded = true
+    assert status(c) == "Empty folder"
+    c.error = "permission denied"
+    assert status(c) == "permission denied"
+    let d = rbcore.Column { path: "/a", entries: [rbcore.Entry { name: "x", kind: .File }], loaded: true }
+    assert status(d) == ""
+}
+
+test "status keeps an error on one line" {
+    let c = rbcore.Column { path: "/a", error: "bad\ntext\t!", loaded: true }
+    assert status(c) == "bad text !"
+}
+
+test "row_state makes the cursor, marks and visual range look different from plain rows" {
+    let b = columns_test_browser_at("/big", 10u64, 5u64)
+    b.visual = .Some(2u64)
+    b.marked.insert("/big/f1")
+    assert row_state(b, "/big/f5", 5u64, 5u64) == RowState.Cursor
+    assert row_state(b, "/big/f3", 3u64, 5u64) == RowState.Visual
+    assert row_state(b, "/big/f1", 1u64, 5u64) == RowState.Marked
+    assert row_state(b, "/big/f9", 9u64, 5u64) == RowState.Plain
+}
+
+test "sort_label marks the active key with its direction" {
+    let o = rbcore.ListOptions { sort: .Size }
+    assert sort_label("Name", .Natural, o) == "Name"
+    assert sort_label("Size", .Size, o) == "Size ^"
+    o.reverse = true
+    assert sort_label("Size", .Size, o) == "Size v"
+}
+
+test "date_text formats nanoseconds since the epoch in UTC" {
+    assert date_text(0i64) == "1970-01-01 00:00"
+    assert date_text(1_700_000_000_000_000_000i64) == "2023-11-14 22:13"
+}
+
+test "columns_row_reply selects and opens in the open folder and goes from a parent" {
+    match columns_row_reply(true, false, 1u32, 3u64, "/big/f3") {
+        .Send(.Select { index }) => assert index == 3u64
+        _ => assert false
+    }
+    match columns_row_reply(true, true, 2u32, 3u64, "/big/f3") {
+        .Send(.Open { index }) => assert index == 3u64
+        _ => assert false
+    }
+    match columns_row_reply(false, true, 1u32, 2u64, "/big/sub") {
+        .Send(.Go { path }) => assert path == "/big/sub"
+        _ => assert false
+    }
+    assert columns_row_reply(false, false, 1u32, 2u64, "/big/f2") is .Pass
+}
+
+test "columns_side_state shows the next child as the cursor and keeps marks visible" {
+    let b = columns_test_browser_at("/big", 10u64, 5u64)
+    b.marked.insert("/big/f1")
+    assert columns_side_state(b, "/big/sub", "/big/sub") == RowState.Cursor
+    assert columns_side_state(b, "/big/f1", "/big/sub") == RowState.Marked
+    assert columns_side_state(b, "/big/f9", "/big/sub") == RowState.Plain
+}
+
+test "list header makes each column cell send its own sort key" {
+    let b = columns_test_browser_at("/big", 3u64, 0u64)
+    let v = ui.View.new<Msg>(64u64, 800.0, 400.0)
+    v.begin()
+    list(b, mut v)
+    v.finish_build()
+    let natural = false
+    let size = false
+    let mtime = false
+    let cells = 0u64
+    for i in 0..v.decl.msg.len() {
+        if v.decl.msg[i] is .Some(slot) {
+            cells += 1u64
+            assert v.decl.kind[i] is .Col { .. }
+            match v.msgs[slot.to_u64()] {
+                .Sort { key } => match key {
+                    .Natural => natural = true
+                    .Size => size = true
+                    .Mtime => mtime = true
+                    _ => {}
+                }
+                _ => assert false
+            }
+        }
+    }
+    assert cells == 3u64
+    assert natural && size && mtime
+}
+
+test "columns with 100000 entries lays out only the visible rows" {
+    let b = columns_test_browser_at("/big", 100000u64, 0u64)
+    let v = ui.View.new<Msg>(512u64, 1000.0, 600.0)
+    v.begin()
+    columns(b, mut v)
+    v.finish_build()
+    assert v.node_count() < 512u64
+}
+
+test "list with 100000 entries lays out only the visible rows" {
+    let b = columns_test_browser_at("/big", 100000u64, 0u64)
+    let v = ui.View.new<Msg>(512u64, 1000.0, 600.0)
+    v.begin()
+    list(b, mut v)
+    v.finish_build()
+    assert v.node_count() < 512u64
+}

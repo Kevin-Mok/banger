@@ -1,6 +1,222 @@
 /// Folder columns, and the list with Name, Size and Modified.
 namespace rbgui
 
-pub fn columns(_b: rbcore.Browser, mut v: ui.View<Msg>) { v.label("") }
+@derive(Copy, Eq, Show)
+pub enum RowState { Plain, Cursor, Marked, Visual }
 
-pub fn list(_b: rbcore.Browser, mut v: ui.View<Msg>) { v.label("") }
+/// Table column widths, kept as multiples of the theme's row height.
+const COLUMNS_SIZE_W: f32 = ROW_H * 4.0
+const COLUMNS_MTIME_W: f32 = ROW_H * 6.0
+
+/// The root and each folder down to `path`, one per column.
+pub fn chain(path: str) -> Vec<str> {
+    let out: Vec<str> = ["/"]
+    let acc = ""
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        acc = "$acc/$part"
+        out.push(acc.clone())
+    }
+    out
+}
+
+/// The path of `name` inside folder `dir`.
+pub fn child_path(dir: str, name: str) -> str {
+    if dir == "/" { "/$name" } else { "$dir/$name" }
+}
+
+/// The rows of a virtual list of `count` rows scrolled to `top`, with a little past each edge.
+pub fn visible(count: u64, top: u64, view_h: f32) -> ui.ListAt {
+    let first = if top < count { top } else { count }
+    let rows = (view_h / ROW_H).to_u64() + 2
+    let end = if first + rows < count { first + rows } else { count }
+    ui.ListAt { first, end, anchor: first, top: 0.0, sticky: Option<ui.Sticky>.None, count }
+}
+
+/// What a folder shows instead of rows: a load error, `Loading...`, or `Empty folder`. Blank when it has rows.
+pub fn status(c: rbcore.Column) -> str {
+    if !c.error.is_empty() { return ui.field_single_line(c.error) }
+    if !c.loaded { return "Loading..." }
+    if c.entries.is_empty() { return "Empty folder" }
+    ""
+}
+
+/// How a row in a parent column looks: the child on the open folder's path is the cursor, marks stay visible.
+fn columns_side_state(b: rbcore.Browser, path: str, next: str) -> RowState {
+    if path == next { return RowState.Cursor }
+    if b.marked.contains(path) { return RowState.Marked }
+    RowState.Plain
+}
+
+/// What a click on one row sends. The open folder selects and opens; a parent folder only goes.
+fn columns_row_reply(open: bool, dir: bool, clicks: u32, index: u64, path: str) -> ui.Reply<Msg> {
+    if open {
+        if clicks >= 2u32 { return .Send(.Open { index }) }
+        return .Send(.Select { index })
+    }
+    if dir { return .Send(.Go { path: path.clone() }) }
+    .Pass
+}
+
+/// How the row at `index`, with `path`, looks. The cursor wins over marks and the visual range.
+pub fn row_state(b: rbcore.Browser, path: str, index: u64, cursor: u64) -> RowState {
+    if index == cursor { return RowState.Cursor }
+    if b.marked.contains(path) { return RowState.Marked }
+    if b.visual is .Some(start) {
+        let lo = if start < cursor { start } else { cursor }
+        let hi = if start < cursor { cursor } else { start }
+        if index >= lo && index <= hi { return RowState.Visual }
+    }
+    RowState.Plain
+}
+
+/// A header label; the active sort key gets `^` (ascending) or `v` (descending).
+pub fn sort_label(name: str, key: rbcore.SortKey, o: rbcore.ListOptions) -> str {
+    if key != o.sort { return name.clone() }
+    if o.reverse { "$name v" } else { "$name ^" }
+}
+
+/// `YYYY-MM-DD HH:MM` in UTC, from nanoseconds since the epoch.
+pub fn date_text(ns: i64) -> str {
+    // shortcut: times before 1970 show blank, upgrade with a signed civil-date split if they matter.
+    if ns < 0i64 { return "" }
+    let secs = ns / 1_000_000_000i64
+    let days = secs / 86400i64 + 719468i64
+    let era = days / 146097i64
+    let doe = days - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year = yoe + era * 400i64 + if month <= 2i64 { 1i64 } else { 0i64 }
+    let rem = secs % 86400i64
+    "${year}-${columns_two(month)}-${columns_two(day)} ${columns_two(rem / 3600i64)}:${columns_two(rem % 3600i64 / 60i64)}"
+}
+
+fn columns_two(n: i64) -> str {
+    if n < 10i64 { "0${n}" } else { "${n}" }
+}
+
+fn columns_text_color(s: RowState) -> u32 {
+    match s {
+        .Marked => ACCENT
+        _ => TEXT
+    }
+}
+
+fn columns_row_style(s: RowState) -> ui.Style {
+    match s {
+        .Cursor => ui.Style { bg: .Some(ui.Color.from_rgb(RAISED, 1.0)) }
+        .Visual => ui.Style { bg: .Some(ui.Color.from_rgb(BORDER, 1.0)) }
+        _ => ui.Style {}
+    }
+}
+
+/// Every column of the open folder's ancestors, then the open folder itself, which is the last one.
+pub fn columns(b: rbcore.Browser, mut v: ui.View<Msg>) {
+    let dirs = chain(b.here())
+    v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..dirs.len() {
+            let next = if i + 1 < dirs.len() { dirs[i + 1].clone() } else { "" }
+            columns_folder_column(b, dirs[i].clone(), next, i, mut v)
+        }
+    }
+}
+
+/// One folder as a list. `next` is the child folder on the path, or empty for the open folder.
+fn columns_folder_column(b: rbcore.Browser, dir: str, next: str, ix: u64, mut v: ui.View<Msg>) {
+    let open = next.is_empty()
+    let c = b.columns.get_view(dir)
+    let count = if c is .Some(col) { col.entries.len() } else { 0u64 }
+    let top = if c is .Some(col) { col.top } else { 0u64 }
+    let cursor = if c is .Some(col) { col.cursor } else { 0u64 }
+    let vp = v.vp()
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let msg = if c is .Some(col) { status(col) } else { "Loading..." }
+        if !msg.is_empty() { v.text_box("status", msg, ui.Sizing.Fill, ui.Sizing.Hug, ui.StyleId.none()) }
+        v.list("rows", ui.Box { w: .Fill, h: .Fill }, visible(count, top, vp.h)) { mut v =>
+            let at = visible(count, top, vp.h)
+            if c is .Some(col) {
+                for i in at.first..at.end {
+                    let e = col.entries[i].clone()
+                    let path = child_path(dir, e.name)
+                    let state = if open { row_state(b, path, i, cursor) } else { columns_side_state(b, path, next) }
+                    columns_entry_row(b, path, e, i, state, open, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// One row of a folder. A row in the open folder selects on click and opens on double click.
+fn columns_entry_row(b: rbcore.Browser, path: str, e: rbcore.Entry, i: u64, state: RowState, open: bool, mut v: ui.View<Msg>) {
+    let st = v.style(columns_row_style(state))
+    let is_dir = e.is_dir()
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW_H), style: st }) { mut v =>
+        let name = ui.field_single_line(e.name)
+        v.text_box("name", name, ui.Sizing.Fill, ui.Sizing.Hug, v.style(ui.Style { color: .Some(ui.Color.from_rgb(columns_text_color(state), 1.0)) }))
+    }
+    v.on_input(|move ev| -> ui.Reply<Msg> {
+        match ev.kind {
+            .Down { button: _, clicks: n } => columns_row_reply(open, is_dir, n, i, path.clone()),
+            _ => .Pass
+        }
+    })
+}
+
+/// The open folder as a table: a header that sorts, then the rows.
+pub fn list(b: rbcore.Browser, mut v: ui.View<Msg>) {
+    let dir = b.here()
+    let c = b.columns.get_view(dir)
+    let count = if c is .Some(col) { col.entries.len() } else { 0u64 }
+    let top = if c is .Some(col) { col.top } else { 0u64 }
+    let cursor = if c is .Some(col) { col.cursor } else { 0u64 }
+    let vp = v.vp()
+    v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, h: .Fixed(ROW_H) }) { mut v =>
+            columns_header_cell(b, "name", "Name", .Natural, .Fill, mut v)
+            columns_header_cell(b, "size", "Size", .Size, .Fixed(COLUMNS_SIZE_W), mut v)
+            columns_header_cell(b, "mtime", "Modified", .Mtime, .Fixed(COLUMNS_MTIME_W), mut v)
+        }
+        let msg = if c is .Some(col) { status(col) } else { "Loading..." }
+        if !msg.is_empty() { v.text_box("status", msg, ui.Sizing.Fill, ui.Sizing.Hug, ui.StyleId.none()) }
+        v.list("rows", ui.Box { w: .Fill, h: .Fill }, visible(count, top, vp.h)) { mut v =>
+            let at = visible(count, top, vp.h)
+            if c is .Some(col) {
+                for i in at.first..at.end {
+                    let e = col.entries[i].clone()
+                    let path = child_path(dir, e.name)
+                    let state = row_state(b, path, i, cursor)
+                    columns_list_row(b, path, e, i, state, mut v)
+                }
+            }
+        }
+    }
+}
+
+fn columns_header_cell(b: rbcore.Browser, key: str, name: str, sort: rbcore.SortKey, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let label = sort_label(name, sort, b.options)
+    v.col(key, ui.Box { w, h: .Hug }) { mut v =>
+        v.on_click(.Sort { key: sort })
+        v.text_box(key, label, ui.Sizing.Fill, ui.Sizing.Hug, ui.StyleId.none())
+    }
+}
+
+fn columns_list_row(b: rbcore.Browser, path: str, e: rbcore.Entry, i: u64, state: RowState, mut v: ui.View<Msg>) {
+    let st = v.style(columns_row_style(state))
+    let is_dir = e.is_dir()
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW_H), style: st }) { mut v =>
+        let ink = v.style(ui.Style { color: .Some(ui.Color.from_rgb(columns_text_color(state), 1.0)) })
+        v.text_box("name", ui.field_single_line(e.name), ui.Sizing.Fill, ui.Sizing.Hug, ink)
+        let size = if is_dir { "" } else { rbcore.human_size(e.size) }
+        v.text_box("size", size, ui.Sizing.Fixed { pt: COLUMNS_SIZE_W }, ui.Sizing.Hug, ink)
+        v.text_box("mtime", date_text(e.mtime_ns), ui.Sizing.Fixed { pt: COLUMNS_MTIME_W }, ui.Sizing.Hug, ink)
+    }
+    v.on_input(|move ev| -> ui.Reply<Msg> {
+        match ev.kind {
+            .Down { button: _, clicks: n } => columns_row_reply(true, is_dir, n, i, path.clone()),
+            _ => .Pass
+        }
+    })
+}

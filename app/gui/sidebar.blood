@@ -56,7 +56,7 @@ pub fn sidebar(places: Vec<rbcore.Place>, here: str, mut v: ui.View<Msg>) {
                     let bg: Option<ui.Color> = if on { .Some(ui.Color.from_rgb(RAISED, 1.0)) } else { .None }
                     let st = v.style(ui.Style { bg: bg, radius: RADIUS, pad: ui.Insets.xy(GAP * 0.5, 0.0) })
                     v.row("p${i}", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, gap: GAP * 0.5, style: st }) { mut v =>
-                        v.text_box("name", sidebar_shorten(places[i].label.clone()), .Fill, .Hug, name)
+                        v.text_box("name", sidebar_shorten(ui.field_single_line(places[i].label)), .Fill, .Hug, name)
                         if places[i].free is .Some(bytes) {
                             v.text_box("free", rbcore.human_size(bytes), .Hug, .Hug, free_style)
                         }

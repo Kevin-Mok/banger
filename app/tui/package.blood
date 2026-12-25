@@ -6,8 +6,8 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "rbcore" }
-        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
-        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
-        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "terminal", caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens" }
     ]
 }

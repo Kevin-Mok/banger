@@ -4,3 +4,5 @@
 /rb
 /rb-gui
 *.log
+/pkg/
+/pkg.new/

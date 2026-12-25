@@ -3,8 +3,8 @@ Package {
     name: "rbcore"
     version: "0.1.0"
     deps: [
-        Dep { name: "ansi", source: .Blood }
-        Dep { name: "image", source: .Blood, allow_ffi: true }
-        Dep { name: "regex", source: .Blood, allow_ffi: true }
+        Dep { name: "ansi" }
+        Dep { name: "image", allow_ffi: true }
+        Dep { name: "regex", allow_ffi: true }
     ]
 }

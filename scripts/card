@@ -12,6 +12,7 @@ grep -q "^\*\*\`$card\`\*\*" plans/ranger-blood.md || { echo "error: no card $ca
 tree=.worktrees/ranger-blood-$card
 [ -d "$tree" ] || git worktree add -q "$tree" -b "ranger-blood-$card"
 [ -e "$tree/.ref" ] || ln -s "$root/.ref" "$tree/.ref"
+"$tree/scripts/vendor"
 [ "${1:-}" != --tree-only ] || { echo "$root/$tree"; exit 0; }
 export PATH="$HOME/.blood/bin:$PATH"
 exec handoff-sa plans/ranger-blood.md "$card" --dir "$root/$tree" "$@"

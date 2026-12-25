@@ -337,7 +337,7 @@ Drafted here in `.agents/skills/blood-tui/`, because linux-config takes a skill 
 
 ## Verification (end to end)
 
-1. `blood check && blood lint && blood test` at the root: all pass.
+1. `scripts/vendor`, then `blood check`, `blood lint` and `blood test`, each with `core app/tui app/gui`: all pass. Without names they also cover Blood's own packages in `pkg/`.
 2. `rb --check-config`: every live bind loads, `0 unsupported`. `key-parity` agrees with ranger.
 3. `scripts/bench`: every row PASS, or reported as missed with its number.
 4. In a real kitty window: open the screenshots folder, hold `j` through 50 images, and screenshot it. Then `5j`, `gg`, `G`, `yy`, `pp`, `dD`, `fcf`, `gt` on generated files.

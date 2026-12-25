@@ -5,9 +5,9 @@ Package {
     entry: "rbgui.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "image", source: .Blood, allow_ffi: true }
+        Dep { name: "image", allow_ffi: true }
         Dep { name: "rbcore" }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
     ]
 }

@@ -1,4 +1,8 @@
 Workspace {
     toolchain: "0.0.22"
-    members: ["core", "app/tui", "app/gui"]
+    // Ours, then Blood's own packages, which scripts/vendor copies into pkg/.
+    members: [
+        "core", "app/tui", "app/gui",
+        "pkg/abi", "pkg/ansi", "pkg/fuzzy", "pkg/image", "pkg/regex", "pkg/terminal", "pkg/tui", "pkg/ui", "pkg/ui/app", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/verify",
+    ]
 }

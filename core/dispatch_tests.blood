@@ -111,7 +111,32 @@ fn dispatch_test_app(e: Effect, name: str) -> bool {
     }
 }
 
-fn dispatch_test_is_effect(e: Effect, want: Effect) -> bool { e == want }
+fn dispatch_test_confirm_question(e: Effect) -> str {
+    match e {
+        .Confirm { question, .. } => question.clone(),
+        _ => "".clone(),
+    }
+}
+
+fn dispatch_test_confirm_op(e: Effect) -> Option<Op> {
+    match e {
+        .Confirm { op, .. } => .Some(op.clone()),
+        _ => .None,
+    }
+}
+
+fn dispatch_test_home_macros(dir: str, home: str) -> Macros {
+    Macros { dir: dir.clone(), home: home.clone(), confdir: "/conf".clone() }
+}
+
+fn dispatch_test_split(text: str) -> (str, str) {
+    let t = text.trim()
+    let found: Option<u64> = try t.find(" ")
+    match found {
+        .Some(at) => (t[0u64..at].clone(), t[at + 1u64..t.len()].trim().clone()),
+        .None => (t.clone(), ""),
+    }
+}
 
 // Movement and navigation.
 
@@ -212,6 +237,39 @@ test "cd expands macros, joins a relative path and asks for a load" {
     assert e2 == [Effect.Load { path: "/x/sub".clone() }]
 }
 
+test "a leading tilde uses the home folder and keeps spaces whole" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let m = dispatch_test_home_macros("/t", "/home/u")
+    let e = dispatch(mut b, dispatch_test_cmd("cd", "~/My Dir".clone()), m, 28u64)
+    assert b.here() == "/home/u/My Dir"
+    assert e == [Effect.Load { path: "/home/u/My Dir".clone() }]
+    let b2 = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e2 = dispatch(mut b2, dispatch_test_cmd("cd", "~".clone()), m, 28u64)
+    assert b2.here() == "/home/u"
+    assert e2 == [Effect.Load { path: "/home/u".clone() }]
+    let e3 = dispatch(mut b2, dispatch_test_cmd("tab_new", "~/x".clone()), m, 28u64)
+    assert b2.here() == "/home/u/x"
+    assert b2.tabs.len() == 2u64
+    let b3 = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e4 = dispatch(mut b3, dispatch_test_cmd("mkdir", "~/n dir".clone()), m, 28u64)
+    assert dispatch_test_op(e4[0u64].clone()) == .Some(Op.MakeDir { path: "/home/u/n dir".clone() })
+    let e5 = dispatch(mut b3, dispatch_test_cmd("touch", "~/t".clone()), m, 28u64)
+    assert dispatch_test_op(e5[0u64].clone()) == .Some(Op.Touch { path: "/home/u/t".clone() })
+    let e6 = dispatch(mut b3, dispatch_test_cmd("rename", "~/r".clone()), m, 28u64)
+    assert dispatch_test_op(e6[0u64].clone()) == .Some(Op.Rename { from: "/t/a".clone(), to: "/home/u/r".clone() })
+    let e7 = dispatch(mut b3, dispatch_test_cmd("source", "~/rc.conf".clone()), m, 28u64)
+    assert e7 == [Effect.Source { path: "/home/u/rc.conf".clone() }]
+}
+
+test "cd - goes back one folder in history" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    b.go("/a")
+    b.go("/b")
+    let e = dispatch(mut b, dispatch_test_cmd("cd", "-".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.here() == "/a"
+    assert e == [Effect.Load { path: "/a".clone() }]
+}
+
 test "history_go goes back and asks for a load" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     b.go("/a")
@@ -223,33 +281,68 @@ test "history_go goes back and asks for a load" {
 
 // Tabs.
 
-test "tab_new, tab_open, tab_close and tab_restore" {
+test "tab_new takes a path and tab_open takes a tab number" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     let e = dispatch(mut b, dispatch_test_cmd("tab_new", "".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.tabs.len() == 2u64
     assert e == [Effect.Redraw]
-    let e2 = dispatch(mut b, dispatch_test_cmd("tab_open", "/x".clone()), dispatch_test_macros("/t"), 28u64)
+    let e2 = dispatch(mut b, dispatch_test_cmd("tab_new", "/x".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.tabs.len() == 3u64
     assert b.here() == "/x"
     assert e2 == [Effect.Load { path: "/x".clone() }]
-    let e3 = dispatch(mut b, dispatch_test_cmd("tab_close", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert b.tabs.len() == 2u64
-    assert e3 == [Effect.Redraw]
-    let e4 = dispatch(mut b, dispatch_test_cmd("tab_restore", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert b.tabs.len() == 3u64
-    assert e4 == [Effect.Load { path: "/x".clone() }]
+    assert b.tabs[2u64].path == "/x"
 }
 
-test "tab_move reorders the tabs" {
+test "tab_open switches to tab N and never opens a folder named N" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("tab_new", "/x".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tabs.len() == 2u64 && b.tab == 1u64 && b.here() == "/x"
+    let e2 = dispatch(mut b, dispatch_test_cmd("tab_open", "1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tab == 0u64
+    assert b.here() == "/t"
+    assert b.tabs.len() == 2u64
+    assert !b.columns.contains("/1".clone())
+    assert e2 == [Effect.Redraw]
+    let e3 = dispatch(mut b, dispatch_test_cmd("tab_open", "2".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tab == 1u64
+    assert b.here() == "/x"
+    assert e3 == [Effect.Load { path: "/x".clone() }]
+    let e4 = dispatch(mut b, dispatch_test_cmd("tab_open", "9".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tabs.len() == 3u64
+    assert b.tabs[2u64].path == "/x"
+    assert b.here() == "/x"
+}
+
+test "tab_move switches tabs and tab_shift reorders them" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     b.tab_open("/a")
     b.tab_open("/b")
     assert b.tab == 2u64
     let e = dispatch(mut b, dispatch_test_cmd("tab_move", "-1".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.tab == 1u64
-    assert b.tabs[1u64].path == "/b"
+    assert b.here() == "/a"
+    assert b.tabs[1u64].path == "/a"
+    assert b.tabs[2u64].path == "/b"
+    assert e == [Effect.Load { path: "/a".clone() }]
+    let e2 = dispatch(mut b, dispatch_test_cmd("tab_move", "1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tab == 2u64
     assert b.here() == "/b"
-    assert e.len() == 1u64
+    let e3 = dispatch(mut b, dispatch_test_cmd("tab_shift", "-1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tab == 1u64
+    assert b.here() == "/b"
+    assert b.tabs[1u64].path == "/b"
+    assert b.tabs[2u64].path == "/a"
+    assert e3.len() == 1u64
+}
+
+test "tab_close closes a tab and tab_restore reopens it" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let _e = dispatch(mut b, dispatch_test_cmd("tab_new", "/x".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tabs.len() == 2u64 && b.tab == 1u64
+    let _e2 = dispatch(mut b, dispatch_test_cmd("tab_close", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tabs.len() == 1u64 && b.here() == "/t"
+    let _e3 = dispatch(mut b, dispatch_test_cmd("tab_restore", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.tabs.len() == 2u64 && b.here() == "/x" && b.tab == 1u64
 }
 
 // Marks, visual mode and tags.
@@ -268,6 +361,29 @@ test "mark_files all marks or clears every row" {
     assert b.marked.len() == 3u64
     let _e2 = dispatch(mut b, dispatch_test_cmd("mark_files", "all=True val=False".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.marked.len() == 0u64
+}
+
+test "mark_files ends visual mode before it changes marks" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c"]))
+    b.visual(false)
+    b.move_to(1i64)
+    assert b.visual.is_some()
+    let e = dispatch(mut b, dispatch_test_cmd("mark_files", "toggle=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.visual.is_none()
+    assert b.marked.contains("/t/a") && !b.marked.contains("/t/b")
+    assert dispatch_test_cursor(b, "/t") == 2u64
+    assert e == [Effect.Redraw]
+}
+
+test "mark_files all=True toggle=True works during visual mode" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c"]))
+    b.visual(false)
+    b.move_to(2i64)
+    assert b.visual.is_some()
+    let e = dispatch(mut b, dispatch_test_cmd("mark_files", "all=True toggle=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.visual.is_none()
+    assert b.marked.len() == 0u64
+    assert e == [Effect.Redraw]
 }
 
 test "toggle_visual_mode starts a reverse range" {
@@ -308,7 +424,7 @@ test "tag_remove drops the tags of the selection" {
 
 // Copying and pasting.
 
-test "cut fills the buffer and uncut clears the cut flag" {
+test "cut fills the buffer and uncut empties it" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b"]))
     let e = dispatch(mut b, dispatch_test_cmd("cut", "".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.buffer == ["/t/a".clone()]
@@ -316,8 +432,55 @@ test "cut fills the buffer and uncut clears the cut flag" {
     assert e == [Effect.Redraw]
     let e2 = dispatch(mut b, dispatch_test_cmd("uncut", "".clone()), dispatch_test_macros("/t"), 28u64)
     assert !b.cut
-    assert b.buffer.len() == 1u64
+    assert b.buffer.len() == 0u64
     assert e2 == [Effect.Redraw]
+}
+
+test "cut down, up and to take a range including both ends" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c", "d", "e"]))
+    let _e = dispatch(mut b, dispatch_test_cmd("cut", "down=2".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.buffer == ["/t/a".clone(), "/t/b".clone(), "/t/c".clone()]
+    assert b.cut
+    assert dispatch_test_cursor(b, "/t") == 0u64
+    let b2 = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c", "d", "e"]))
+    b2.move_to(2i64)
+    let _e2 = dispatch(mut b2, dispatch_test_cmd("cut", "up=1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b2.buffer == ["/t/b".clone(), "/t/c".clone()]
+    let b3 = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c", "d", "e"]))
+    let _e3 = dispatch(mut b3, dispatch_test_cmd("copy", "to=-1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b3.buffer == ["/t/a".clone(), "/t/b".clone(), "/t/c".clone(), "/t/d".clone(), "/t/e".clone()]
+    assert !b3.cut
+    let b4 = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c", "d", "e"]))
+    let _e4 = dispatch(mut b4, dispatch_test_cmd_count("cut", "down=1", 2u64), dispatch_test_macros("/t"), 28u64)
+    assert b4.buffer == ["/t/a".clone(), "/t/b".clone(), "/t/c".clone()]
+}
+
+test "a cut range leaves the marks alone" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c", "d"]))
+    b.toggle_mark(false)
+    b.move_to(2i64)
+    b.toggle_mark(false)
+    b.move_to(0i64)
+    assert b.marked.len() == 2u64
+    let _e = dispatch(mut b, dispatch_test_cmd("cut", "down=1".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.buffer == ["/t/a".clone(), "/t/b".clone()]
+    assert b.marked.len() == 2u64
+    assert b.marked.contains("/t/c")
+}
+
+test "copy mode=add keeps the cut flag when the buffer is not empty" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c"]))
+    let _e = dispatch(mut b, dispatch_test_cmd("cut", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.cut && b.buffer == ["/t/a".clone()]
+    b.move_to(2i64)
+    let _e2 = dispatch(mut b, dispatch_test_cmd("copy", "mode=add".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.buffer == ["/t/a".clone(), "/t/c".clone()]
+    assert b.cut
+    let b2 = dispatch_test_browser("/t", dispatch_test_files(["a", "b"]))
+    b2.move_to(1i64)
+    let _e3 = dispatch(mut b2, dispatch_test_cmd("cut", "mode=add".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b2.buffer == ["/t/b".clone()]
+    assert b2.cut
 }
 
 test "copy mode=add, remove and toggle edit the buffer" {
@@ -387,11 +550,12 @@ test "delete removes one file at once" {
     assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/a".clone()] })
 }
 
-test "delete asks before removing a folder with items" {
-    let es: Vec<Entry> = [dispatch_test_entry("d", true, 3u64)]
+test "delete asks before removing a folder" {
+    let es: Vec<Entry> = [dispatch_test_entry("d", true, 0u64)]
     let b = dispatch_test_browser("/t", es)
     let e = dispatch(mut b, dispatch_test_cmd("delete", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_console_text(e[0u64].clone()) == "delete"
+    assert dispatch_test_confirm_question(e[0u64].clone()) == "Confirm deletion of: d (y/N)"
+    assert dispatch_test_confirm_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/d".clone()] })
 }
 
 test "delete asks before removing two marked files" {
@@ -400,25 +564,28 @@ test "delete asks before removing two marked files" {
     b.move_to(1i64)
     b.toggle_mark(false)
     let e = dispatch(mut b, dispatch_test_cmd("delete", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_console_text(e[0u64].clone()) == "delete"
+    assert dispatch_test_confirm_question(e[0u64].clone()) == "Confirm deletion of: a, b (y/N)"
+    assert dispatch_test_confirm_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/a".clone(), "/t/b".clone()] })
 }
 
-test "delete with confirmation runs the trash op" {
-    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b"]))
-    b.toggle_mark(false)
-    b.move_to(1i64)
-    b.toggle_mark(false)
-    let e = dispatch(mut b, dispatch_test_cmd("delete", "confirm=True".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/a".clone(), "/t/b".clone()] })
-}
-
-test "delete! asks first, then deletes for good" {
-    let es: Vec<Entry> = [dispatch_test_entry("d", true, 1u64)]
+test "delete removes one link at once" {
+    let es: Vec<Entry> = [Entry { name: "l".clone(), kind: Kind.LinkFile }]
     let b = dispatch_test_browser("/t", es)
+    let e = dispatch(mut b, dispatch_test_cmd("delete", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/l".clone()] })
+}
+
+test "delete ignores a confirm=True argument" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("delete", "confirm=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Trash { paths: ["/t/a".clone()] })
+}
+
+test "delete! always confirms, even for one file" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     let e = dispatch(mut b, dispatch_test_cmd("delete!", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_console_text(e[0u64].clone()) == "delete!"
-    let e2 = dispatch(mut b, dispatch_test_cmd("delete!", "confirm=True".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_op(e2[0u64].clone()) == .Some(Op.DeleteForever { paths: ["/t/d".clone()] })
+    assert dispatch_test_confirm_question(e[0u64].clone()) == "Confirm deletion of: a (y/N)"
+    assert dispatch_test_confirm_op(e[0u64].clone()) == .Some(Op.DeleteForever { paths: ["/t/a".clone()] })
 }
 
 test "delete in an empty folder notifies and deletes nothing" {
@@ -448,6 +615,13 @@ test "rename_append prefills the name with the cursor before the extension" {
     assert dispatch_test_console_cursor(e[0u64].clone()) == .Some(8u64)
 }
 
+test "rename_append doubles a percent in the name and counts it" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a%b.txt"]))
+    let e = dispatch(mut b, dispatch_test_cmd("rename_append", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_console_text(e[0u64].clone()) == "rename a%%b.txt"
+    assert dispatch_test_console_cursor(e[0u64].clone()) == .Some(11u64)
+}
+
 test "bulkrename sends the whole selection" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b"]))
     b.toggle_mark(false)
@@ -468,6 +642,14 @@ test "bulkrename_or_rename picks bulk for many or a console for one" {
     let b2 = dispatch_test_browser("/t", dispatch_test_files(["a.txt"]))
     let e2 = dispatch(mut b2, dispatch_test_cmd("bulkrename_or_rename", "".clone()), dispatch_test_macros("/t"), 28u64)
     assert dispatch_test_console_text(e2[0u64].clone()) == "rename a.txt"
+    assert dispatch_test_console_cursor(e2[0u64].clone()) == .Some(8u64)
+}
+
+test "bulkrename_or_rename doubles a percent for one file" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a%b.txt"]))
+    let e = dispatch(mut b, dispatch_test_cmd("bulkrename_or_rename", "".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_console_text(e[0u64].clone()) == "rename a%%b.txt"
+    assert dispatch_test_console_cursor(e[0u64].clone()) == .Some(11u64)
 }
 
 test "mkdir and touch make the named path" {
@@ -480,12 +662,79 @@ test "mkdir and touch make the named path" {
     assert dispatch_test_console_text(e3[0u64].clone()) == "mkdir "
 }
 
-test "chmod takes an octal or a symbolic mode" {
+test "chmod with an octal mode sets exactly that mode" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     let e = dispatch(mut b, dispatch_test_cmd("chmod", "644".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod { paths: ["/t/a".clone()], clear: 0u16, set: 420u16 })
-    let e2 = dispatch(mut b, dispatch_test_cmd("chmod", "+x".clone()), dispatch_test_macros("/t"), 28u64)
-    assert dispatch_test_op(e2[0u64].clone()) == .Some(Op.Chmod { paths: ["/t/a".clone()], clear: 0u16, set: 73u16 })
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o7777u16, set: 0o644u16,
+    })
+    let e2 = dispatch(mut b, dispatch_test_cmd("chmod", "4755".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e2[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o7777u16, set: 0o4755u16,
+    })
+}
+
+test "chmod symbolic modes choose classes, operators and comma parts" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("chmod", "+x".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0u16, set: 0o111u16,
+    })
+    let e2 = dispatch(mut b, dispatch_test_cmd("chmod", "u+x,g-w".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e2[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o020u16, set: 0o100u16,
+    })
+    let e3 = dispatch(mut b, dispatch_test_cmd("chmod", "a=r".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e3[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o7777u16, set: 0o444u16,
+    })
+    let e4 = dispatch(mut b, dispatch_test_cmd("chmod", "u=rw,g=r,o=".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e4[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o7777u16, set: 0o640u16,
+    })
+}
+
+test "chmod symbolic special bits set and clear" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("chmod", "u+s".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0u16, set: 0o4000u16,
+    })
+    let e2 = dispatch(mut b, dispatch_test_cmd("chmod", "g+s".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e2[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0u16, set: 0o2000u16,
+    })
+    let e3 = dispatch(mut b, dispatch_test_cmd("chmod", "+t".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e3[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0u16, set: 0o1000u16,
+    })
+    let e4 = dispatch(mut b, dispatch_test_cmd("chmod", "u-s".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e4[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/a".clone()], clear: 0o4000u16, set: 0u16,
+    })
+}
+
+test "chmod X only applies to folders" {
+    let es: Vec<Entry> = [dispatch_test_entry("d", true, 0u64)]
+    let b = dispatch_test_browser("/t", es)
+    let e = dispatch(mut b, dispatch_test_cmd("chmod", "+X".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod {
+        paths: ["/t/d".clone()], clear: 0u16, set: 0o111u16,
+    })
+    let b2 = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e2 = dispatch(mut b2, dispatch_test_cmd("chmod", "+X".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_bad(e2[0u64].clone())
+    assert dispatch_test_op(e2[0u64].clone()).is_none()
+}
+
+test "chmod refuses a mode it cannot read and changes nothing" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("chmod", "zzz".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_bad(e[0u64].clone())
+    assert dispatch_test_op(e[0u64].clone()).is_none()
+    let e2 = dispatch(mut b, dispatch_test_cmd("chmod", "u+zz".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_bad(e2[0u64].clone())
+    assert dispatch_test_op(e2[0u64].clone()).is_none()
 }
 
 test "chmod in an empty folder notifies and changes nothing" {
@@ -500,15 +749,58 @@ test "compress quotes a hostile file name as one argument" {
     let b = dispatch_test_browser("/t", [])
     let m = Macros { dir: "/t".clone(), selection: ["/t/; rm -rf ~".clone()] }
     let e = dispatch(mut b, dispatch_test_cmd("compress", "archive.tar.gz".clone()), m, 28u64)
-    assert dispatch_test_shell_line(e[0u64].clone()) == "tar -czf 'archive.tar.gz' -- '; rm -rf ~'"
+    assert dispatch_test_shell_line(e[0u64].clone()) == "bsdtar -a -cf 'archive.tar.gz' '; rm -rf ~'"
     assert dispatch_test_shell_flags(e[0u64].clone()) == "".clone()
+    let e2 = dispatch(mut b, dispatch_test_cmd("compress", "archive.zip".clone()), m.clone(), 28u64)
+    assert dispatch_test_shell_line(e2[0u64].clone()) == "bsdtar -a -cf 'archive.zip' '; rm -rf ~'"
 }
 
-test "extracthere quotes hostile copied archives" {
+test "extracthere quotes hostile copied archives and unpacks each one" {
     let b = dispatch_test_browser("/t", [])
-    let m = Macros { dir: "/t".clone(), buffer: ["/t/; rm -rf ~".clone()] }
+    let m = Macros { dir: "/t".clone(), buffer: ["/t/a b.zip".clone(), "/t/it's.tar.gz".clone()] }
     let e = dispatch(mut b, dispatch_test_cmd("extracthere", "".clone()), m, 28u64)
-    assert dispatch_test_shell_line(e[0u64].clone()) == "bsdtar -xf '/t/; rm -rf ~'"
+    assert dispatch_test_shell_line(e[0u64].clone()) ==
+        r#"for f in '/t/a b.zip' '/t/it'\''s.tar.gz'; do bsdtar -xf "$f"; done"#
+}
+
+test "extracthere really unpacks two archives through sh" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let td = std.r#test.TempDir.with_prefix("rb_dispatch_extract")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let src = std.path.join(root.clone(), "src")
+        std.sys.Fs.make_dir_all(src.clone())?
+        std.sys.write_text(std.path.join(src.clone(), "one.txt"), "one")?
+        std.sys.write_text(std.path.join(src.clone(), "two.txt"), "two")?
+        let a = std.path.join(root.clone(), "a b.zip")
+        let c = std.path.join(root.clone(), "c;d.tar.gz")
+        let mk1 = std.sys.command("bsdtar")
+        std.sys.arg(mut mk1, "-a")
+        std.sys.arg(mut mk1, "-cf")
+        std.sys.arg(mut mk1, a.clone())
+        std.sys.arg(mut mk1, "-C")
+        std.sys.arg(mut mk1, src.clone())
+        std.sys.arg(mut mk1, "one.txt")
+        let _ = std.sys.Process.run(mk1)?
+        let mk2 = std.sys.command("bsdtar")
+        std.sys.arg(mut mk2, "-a")
+        std.sys.arg(mut mk2, "-cf")
+        std.sys.arg(mut mk2, c.clone())
+        std.sys.arg(mut mk2, "-C")
+        std.sys.arg(mut mk2, src.clone())
+        std.sys.arg(mut mk2, "two.txt")
+        let _ = std.sys.Process.run(mk2)?
+        let b = dispatch_test_browser(root.clone(), [])
+        let m = Macros { dir: root.clone(), buffer: [a.clone(), c.clone()] }
+        let e = dispatch(mut b, dispatch_test_cmd("extracthere", "".clone()), m, 28u64)
+        let line = dispatch_test_shell_line(e[0u64].clone())
+        let sh = std.sys.command("sh")
+        std.sys.arg(mut sh, "-c")
+        std.sys.arg(mut sh, "cd ${dispatch_quote(root.clone())} && $line")
+        let _ = std.sys.Process.run(sh)?
+        assert std.sys.Fs.read_text(std.path.join(root.clone(), "one.txt"))? == "one"
+        assert std.sys.Fs.read_text(std.path.join(root.clone(), "two.txt"))? == "two"
+    }
 }
 
 test "shell keeps its flags and quotes a hostile file name" {
@@ -537,6 +829,18 @@ test "edit, my_edit and open_with choose the program" {
     assert dispatch_test_open_app(e3[0u64].clone()) == "vim".clone()
 }
 
+test "edit and edit_file open the path they are given" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let m = dispatch_test_home_macros("/t", "/home/u")
+    let e = dispatch(mut b, dispatch_test_cmd("edit", "/x/y".clone()), m, 28u64)
+    assert dispatch_test_open_paths(e[0u64].clone()) == ["/x/y".clone()]
+    assert dispatch_test_open_app(e[0u64].clone()) == "$$EDITOR".clone()
+    let e2 = dispatch(mut b, dispatch_test_cmd("edit_file", "~/z z".clone()), m, 28u64)
+    assert dispatch_test_open_paths(e2[0u64].clone()) == ["/home/u/z z".clone()]
+    let e3 = dispatch(mut b, dispatch_test_cmd("edit", "".clone()), m, 28u64)
+    assert dispatch_test_open_paths(e3[0u64].clone()) == ["/t/a".clone()]
+}
+
 // Finding.
 
 test "search_next repeats the search forwards and backwards" {
@@ -556,6 +860,15 @@ test "search_next without a search notifies" {
     assert dispatch_test_bad(e[0u64].clone())
 }
 
+test "search_next refuses an unsupported order instead of searching by name" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["f0", "f1", "f2"]))
+    b.search = "f2".clone()
+    let e = dispatch(mut b, dispatch_test_cmd("search_next", "order=size".clone()), dispatch_test_macros("/t"), 28u64)
+    assert dispatch_test_bad(e[0u64].clone())
+    assert dispatch_test_notify_text(e[0u64].clone()) == "search order is not supported yet: size"
+    assert dispatch_test_cursor(b, "/t") == 0u64
+}
+
 test "scout and the fzf commands are app commands" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
     let e = dispatch(mut b, dispatch_test_cmd("scout", "-r".clone()), dispatch_test_macros("/t"), 28u64)
@@ -566,14 +879,49 @@ test "scout and the fzf commands are app commands" {
 
 // Settings.
 
-test "set changes options and always reports a setting" {
+test "set takes NAME=VALUE, NAME VALUE, and reports a ranger setting" {
     let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
-    let e = dispatch(mut b, dispatch_test_cmd("set", "sort size".clone()), dispatch_test_macros("/t"), 28u64)
+    let e = dispatch(mut b, dispatch_test_cmd("set", "sort=size".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.options.sort == SortKey.Size
-    assert e == [Effect.SetSetting { name: "sort".clone(), value: "size".clone() }]
-    let e2 = dispatch(mut b, dispatch_test_cmd("set", "linemode mtime".clone()), dispatch_test_macros("/t"), 28u64)
+    assert e == [Effect.SetSetting { name: "sort".clone(), value: "size".clone() }, Effect.Load { path: "/t".clone() }]
+    let e2 = dispatch(mut b, dispatch_test_cmd("set", "sort size".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.options.sort == SortKey.Size
+    assert e2 == [Effect.SetSetting { name: "sort".clone(), value: "size".clone() }, Effect.Load { path: "/t".clone() }]
+    let e3 = dispatch(mut b, dispatch_test_cmd("set", "sort_reverse=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.options.reverse
+    assert e3 == [Effect.SetSetting { name: "sort_reverse".clone(), value: "true".clone() }, Effect.Load { path: "/t".clone() }]
+    let e4 = dispatch(mut b, dispatch_test_cmd("set", "sort_directories_first=False".clone()), dispatch_test_macros("/t"), 28u64)
+    assert !b.options.dirs_first
+    assert e4[0u64] == Effect.SetSetting { name: "sort_directories_first".clone(), value: "false".clone() }
+    let e5 = dispatch(mut b, dispatch_test_cmd("set", "sort_case_insensitive=False".clone()), dispatch_test_macros("/t"), 28u64)
+    assert !b.options.ignore_case
+    assert e5[0u64] == Effect.SetSetting { name: "sort_case_insensitive".clone(), value: "false".clone() }
+    let e6 = dispatch(mut b, dispatch_test_cmd("set", "show_hidden=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.options.show_hidden
+    assert e6[0u64] == Effect.SetSetting { name: "show_hidden".clone(), value: "true".clone() }
+    let e7 = dispatch(mut b, dispatch_test_cmd("set", "hidden_filter=*.txt".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.options.hidden_re == "*.txt"
+    assert e7[0u64] == Effect.SetSetting { name: "hidden_filter".clone(), value: "*.txt".clone() }
+    let e8 = dispatch(mut b, dispatch_test_cmd("set", "viewmode=grid".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.view == ViewMode.Grid
+    assert e8 == [Effect.SetSetting { name: "viewmode".clone(), value: "grid".clone() }]
+    let e9 = dispatch(mut b, dispatch_test_cmd("set", "preview_images!".clone()), dispatch_test_macros("/t"), 28u64)
+    assert e9 == [Effect.SetSetting { name: "preview_images!".clone(), value: "".clone() }]
+    let e10 = dispatch(mut b, dispatch_test_cmd("set", "linemode mtime".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.linemode == "mtime"
-    assert e2 == [Effect.SetSetting { name: "linemode".clone(), value: "mtime".clone() }]
+    assert e10 == [Effect.SetSetting { name: "linemode".clone(), value: "mtime".clone() }]
+}
+
+test "chain accepts two set forms on one line" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let e = dispatch(mut b, dispatch_test_cmd("chain", "set sort=size;      set sort_reverse=True".clone()), dispatch_test_macros("/t"), 28u64)
+    assert b.options.sort == SortKey.Size
+    assert b.options.reverse
+    assert e.len() == 4u64
+    assert e[0u64] == Effect.SetSetting { name: "sort".clone(), value: "size".clone() }
+    assert e[1u64] == Effect.Load { path: "/t".clone() }
+    assert e[2u64] == Effect.SetSetting { name: "sort_reverse".clone(), value: "true".clone() }
+    assert e[3u64] == Effect.Load { path: "/t".clone() }
 }
 
 test "set with ! toggles a view or a flag" {
@@ -583,7 +931,7 @@ test "set with ! toggles a view or a flag" {
     assert e == [Effect.SetSetting { name: "viewmode".clone(), value: "list".clone() }]
     let e2 = dispatch(mut b, dispatch_test_cmd("set", "show_hidden!".clone()), dispatch_test_macros("/t"), 28u64)
     assert b.options.show_hidden
-    assert e2 == [Effect.SetSetting { name: "show_hidden".clone(), value: "true".clone() }]
+    assert e2 == [Effect.SetSetting { name: "show_hidden".clone(), value: "true".clone() }, Effect.Load { path: "/t".clone() }]
 }
 
 test "setlocal reports a local key and applies the value here" {
@@ -621,8 +969,8 @@ test "redraw, reload and reset return their effects" {
     assert e2 == [Effect.Load { path: "/t".clone() }]
     b.options.sort = SortKey.Size
     let e3 = dispatch(mut b, dispatch_test_cmd("reset", "".clone()), dispatch_test_macros("/t"), 28u64)
-    assert b.options.sort == SortKey.Natural
-    assert e3 == [Effect.Redraw]
+    assert b.options.sort == SortKey.Size
+    assert dispatch_test_app(e3[0u64].clone(), "reset")
 }
 
 test "console prefills text and puts the cursor where -p says" {
@@ -715,9 +1063,40 @@ test "alias is accepted without changing anything" {
     assert e == [Effect.Redraw]
 }
 
-test "every private helper in this file names a real effect" {
-    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
-    let e = dispatch(mut b, dispatch_test_cmd("tab_step", "1".clone()), dispatch_test_macros("/t"), 28u64)
-    assert e.len() == 1u64
-    assert dispatch_test_is_effect(e[0u64].clone(), Effect.Redraw)
+// Every command name in docs/ranger-behavior.md, plus the argument forms the docs show.
+// `search_next order=...` is covered by its own test: it must notify, so it is not here.
+
+test "every command in the ranger docs is accepted for one file" {
+    let commands = [
+        "move up=1", "move down=0.5 pages=True", "move to=0", "move_parent 1", "cd /t",
+        "history_go -1", "traverse", "jump_non", "enter_bookmark", "set_bookmark", "unset_bookmark",
+        "tab_new /x", "tab_open 2", "tab_close", "tab_move 1", "tab_restore",
+        "mark_files toggle=True", "toggle_visual_mode", "change_mode normal", "tag_toggle tag=1", "tag_remove",
+        "copy mode=add", "cut mode=add", "uncut", "paste overwrite=True", "paste_symlink relative=False",
+        "paste_hardlink", "paste_hardlinked_subtree", "delete", "rename", "rename_append", "bulkrename",
+        "mkdir newdir", "touch new", "chmod 644", "yank path", "compress a.zip", "extracthere",
+        "edit", "edit_file", "my_edit", "open_with evince f", "draw_possible_programs", "display_file",
+        "shell -p true", "terminal", "scout -r", "search_next", "fzf_select", "fzf_locate", "fzf_bring",
+        "filter", "set sort=size", "setlocal path=/t sort size", "linemode sizemtime",
+        "source %confdir/rc.conf", "chain set sort=size; set sort_reverse=True", "alias e edit",
+        "redraw_window", "reload_cwd", "reset", "help", "display_log", "get_cumulative_size",
+        "console foo", "abort", "quit", "quitall", "exit",
+        "pager_move", "pager_close", "taskview_open", "taskview_move", "taskview_close",
+        "paste append=True", "paste overwrite=True append=True", "paste_symlink relative=False",
+        "linemode sizemtime", "set viewmode!", "open_with evince f", "yank path", "history_go -1",
+    ]
+    for entry in commands {
+        let (name, rest) = dispatch_test_split(entry)
+        let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+        b.buffer = ["/t/a".clone()]
+        b.search = "a".clone()
+        let m = Macros {
+            file: "/t/a".clone(), dir: "/t".clone(), selection: ["/t/a".clone()],
+            buffer: ["/t/a".clone()], confdir: "/conf".clone(), home: "/home/u".clone(),
+        }
+        let e = dispatch(mut b, dispatch_test_cmd(name, rest), m, 28u64)
+        for x in e {
+            assert !dispatch_test_bad(x.clone())
+        }
+    }
 }

@@ -1,0 +1,142 @@
+/// Decodes pictures for the window on another task.
+namespace bangergui
+
+/// One decoded image waiting for the pool.
+pub struct AppDecoded { path: str, image: Option<PoolBitmap> }
+
+/// Work shared with the decode worker: paths to decode, results, and a close flag.
+pub struct AppImages {
+    jobs: std.sync.Shared<std.sync.Mutex<Vec<str>>>
+    done: std.sync.Shared<std.sync.Mutex<Vec<AppDecoded>>>
+    closed: std.sync.Shared<std.sync.Mutex<bool>>
+    watch: std.sync.Shared<std.sync.Mutex<AppWatch>>
+}
+
+/// The open folder and its last seen date. Checked on the task, because a dead mount can hang.
+struct AppWatch { path: str = "", stamp: i64 = 0, changed: bool = false }
+
+pub fn app_images_new() -> AppImages {
+    AppImages {
+        jobs: std.sync.Shared.new_mutex<Vec<str>>(Vec.new())
+        done: std.sync.Shared.new_mutex<Vec<AppDecoded>>(Vec.new())
+        closed: std.sync.Shared.new_mutex<bool>(false)
+        watch: std.sync.Shared.new_mutex<AppWatch>(AppWatch {})
+    }
+}
+
+/// Another set of handles for the worker.
+pub fn app_images_share(q: AppImages) -> AppImages {
+    AppImages {
+        jobs: std.sync.Shared.share<std.sync.Mutex<Vec<str>>>(q.jobs)
+        done: std.sync.Shared.share<std.sync.Mutex<Vec<AppDecoded>>>(q.done)
+        closed: std.sync.Shared.share<std.sync.Mutex<bool>>(q.closed)
+        watch: std.sync.Shared.share<std.sync.Mutex<AppWatch>>(q.watch)
+    }
+}
+
+/// Releases the handles this owner holds. Call once per owner.
+pub fn app_images_release(move q: AppImages) {
+    std.sync.Shared.release_mutex<Vec<str>>(move q.jobs)
+    std.sync.Shared.release_mutex<Vec<AppDecoded>>(move q.done)
+    std.sync.Shared.release_mutex<bool>(move q.closed)
+    std.sync.Shared.release_mutex<AppWatch>(move q.watch)
+}
+
+/// Asks for paths to be decoded. The same path is not queued twice.
+pub fn app_images_push(q: AppImages, paths: Vec<str>) {
+    std.sync.Shared.with_mutex<Vec<str>, ()>(q.jobs, |mut jobs| {
+        for p in paths {
+            if !jobs.contains(p.clone()) { jobs.push(p.clone()) }
+        }
+    })
+}
+
+/// Drops queued paths that left the screen, so a fast scroll does not decode what is gone.
+pub fn app_images_keep(q: AppImages, wanted: Vec<str>) {
+    std.sync.Shared.with_mutex<Vec<str>, ()>(q.jobs, |mut jobs| {
+        let kept: Vec<str> = []
+        for p in jobs { if wanted.contains(p.clone()) { kept.push(p.clone()) } }
+        jobs = kept
+    })
+}
+
+/// Takes one path to decode, or nothing while the queue is empty.
+pub fn app_images_pop(q: AppImages) -> Option<str> {
+    std.sync.Shared.with_mutex<Vec<str>, Option<str>>(q.jobs, |mut jobs| {
+        if jobs.is_empty() { return .None }
+        try { Option.Some(jobs.remove(0u64)?) } catch { std.NotFound {} => Option.None }
+    })
+}
+
+/// Takes every finished decode.
+pub fn app_images_take(q: AppImages) -> Vec<AppDecoded> {
+    std.sync.Shared.with_mutex<Vec<AppDecoded>, Vec<AppDecoded>>(q.done, |mut done| {
+        std.mem.take(mut done)
+    })
+}
+
+/// True after the app asked the worker to stop.
+pub fn app_images_closed(q: AppImages) -> bool {
+    std.sync.Shared.with_mutex<bool, bool>(q.closed, |c| c)
+}
+
+/// Asks the worker to stop; the caller joins it afterwards.
+pub fn app_images_close(move q: AppImages) {
+    std.sync.Shared.with_mutex<bool, ()>(q.closed, |mut c| { c = true })
+    app_images_release(move q)
+}
+
+/// Offers one decode result to the pool.
+pub fn app_images_offer(mut p: ImagePool, move d: AppDecoded) {
+    p.offer(d.path, APP_EDGE, move d.image)
+}
+
+/// Decodes one image file down to at most `edge` pixels. `.None` when it cannot be read.
+pub fn app_decode_file(path: str, edge: u32) -> Option<PoolBitmap> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, APP_IMAGE_BYTES)? } catch { std.sys.IoError { .. } => return .None }
+    let img = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
+    let w = img.w
+    let h = img.h
+    if w == 0u32 || h == 0u32 { return .None }
+    let long: u32 = if w > h { w } else { h }
+    if long <= edge {
+        return .Some(PoolBitmap { w: w.to_u64(), h: h.to_u64(), rgba: img.pixels })
+    }
+    let sw = edge.to_f64() / w.to_f64()
+    let sh = edge.to_f64() / h.to_f64()
+    let scale = if sw < sh { sw } else { sh }
+    let nw: u32 = app_at_edge(w.to_f64() * scale)
+    let nh: u32 = app_at_edge(h.to_f64() * scale)
+    let small = try { image.resize(img, nw, nh)? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
+    .Some(PoolBitmap { w: nw.to_u64(), h: nh.to_u64(), rgba: small.pixels })
+}
+
+fn app_at_edge(v: f64) -> u32 {
+    let n = v.to_u32()
+    if n < 1u32 { 1u32 } else { n }
+}
+
+/// Names the folder to watch. True once after something in it was added, removed or renamed.
+pub fn app_images_watch(q: AppImages, path: str) -> bool {
+    std.sync.Shared.with_mutex<AppWatch, bool>(q.watch, |mut w| {
+        if w.path != path {
+            w = AppWatch { path: path.clone() }
+            return false
+        }
+        let changed = w.changed
+        w.changed = false
+        changed
+    })
+}
+
+/// Looks at the watched folder's date. The first look only remembers it.
+pub fn app_images_check(q: AppImages) needs { std.sys.Fs } {
+    let path = std.sync.Shared.with_mutex<AppWatch, str>(q.watch, |w| w.path.clone())
+    if path.is_empty() { return }
+    let stamp = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => return }
+    std.sync.Shared.with_mutex<AppWatch, ()>(q.watch, |mut w| {
+        if w.path != path { return }
+        if w.stamp != 0 && w.stamp != stamp { w.changed = true }
+        w.stamp = stamp
+    })
+}

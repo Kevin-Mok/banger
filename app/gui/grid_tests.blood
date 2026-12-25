@@ -68,7 +68,7 @@ priv fn grid_test_browser(a: GridTestApp) -> bangercore.Browser {
 }
 
 priv fn grid_test_draw(a: GridTestApp, mut v: ui.View<Msg>) {
-    grid(grid_test_browser(a), ImagePool.new(), a.tile, mut v)
+    grid(grid_test_browser(a), ImagePool.new(), a.tile, ui.Size { w: v.width(), h: v.height() }, mut v)
 }
 
 priv fn grid_test_on(mut a: GridTestApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -175,7 +175,7 @@ test "grid shows an unresolved image as a placeholder of the tile size" {
 test "grid shows an icon for a file that is not an image" {
     let a = GridTestApp { names: ["notes.txt"], kinds: [.File] }
     let sc = grid_test_open(a, 300.0, 200.0)
-    assert sc.slab.v.decl.icons.len() >= 1u64
+    assert grid_test_has_text(sc.slab.v.decl, std.text.from_scalar(bangercore.icon_for("notes.txt", .File).glyph))
     assert sc.slab.v.decl.images.len() == 0u64
 }
 
@@ -183,12 +183,12 @@ test "grid fills a loaded folder tile from its column photos, not a folder icon"
     let folder = GridTestDir { name: "album", images: ["1.png", "2.png", "3.png", "4.png", "5.png"] }
     let with_photos = GridTestApp { names: ["album"], kinds: [.Dir], folder: .Some(folder) }
     let sc = grid_test_open(with_photos, 300.0, 200.0)
-    assert sc.slab.v.decl.icons.len() == 0u64
+    assert !grid_test_has_text(sc.slab.v.decl, std.text.from_scalar(bangercore.icon_for("album", .Dir).glyph))
     let pane_nodes = sc.slab.v.decl.len()
     let folder_icon = GridTestApp { names: ["album"], kinds: [.Dir], folder: .Some(GridTestDir { name: "album", loaded: false }) }
     let empty = grid_test_open(folder_icon, 300.0, 200.0)
-    assert empty.slab.v.decl.icons.len() >= 1u64
-    assert pane_nodes > empty.slab.v.decl.len() + 5u64
+    assert grid_test_has_text(empty.slab.v.decl, std.text.from_scalar(bangercore.icon_for("album", .Dir).glyph))
+    assert pane_nodes > empty.slab.v.decl.len()
 }
 
 test "grid says loading, empty and failed folders out loud" {

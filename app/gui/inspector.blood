@@ -2,13 +2,14 @@
 namespace bangergui
 
 /// Draws the preview, then the entry's name, kind, size, modified date and permissions.
+/// `area` is the space the panel may fill.
 /// `e` carries no path, so the panel shows the name; the caller knows the folder.
-pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>) {
+pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Option<ui.ImageId>, area: ui.Size, zone: Zone, mut v: ui.View<Msg>) {
     v.col("inspector", ui.Box { gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
         match e {
             .None => v.text("empty", "Nothing selected", inspector_muted(mut v))
             .Some(entry) => {
-                let panel_h = v.vp().h - inspector_details_h()
+                let panel_h = area.h - inspector_details_h()
                 match p {
                     .Empty => {}
                     .Message { text } => v.text("message", inspector_clean(text), inspector_body(mut v))
@@ -26,7 +27,7 @@ pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Opti
                         }
                     }
                     .Image { png, width, height } => {
-                        let size = inspector_fit(width, height, v.vp().w, panel_h)
+                        let size = inspector_fit(width, height, area.w, panel_h)
                         match image {
                             .Some(id) => v.image("preview", size, id)
                             .None => v.rect("preview", ui.Box {
@@ -46,7 +47,7 @@ pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Opti
                 v.text("name", inspector_clean(entry.name), v.style(ui.Style { font: ui.Font { face: ui.FACE_BOLD } }))
                 v.text("kind", inspector_kind_label(entry.kind), inspector_muted(mut v))
                 v.text("size", inspector_size_text(entry), inspector_muted(mut v))
-                v.text("modified", "Modified ${inspector_date(entry.mtime_ns)}", inspector_muted(mut v))
+                v.text("modified", "Modified ${inspector_date(entry.mtime_ns + zone.shift(entry.mtime_ns))}", inspector_muted(mut v))
                 v.text("perms", "Permissions ${inspector_perm(entry.mode)}", inspector_muted(mut v))
             }
         }

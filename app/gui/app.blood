@@ -51,6 +51,12 @@ pub struct App {
     want_key: str
     /// Effects the window queued for main to run after this turn.
     fx: Vec<bangercore.Effect>
+    /// The cursor goes here when the folder it lives in next loads.
+    focus_after: str
+    /// `--choosefile`: opening a file fills `chosen` and quits.
+    choosing: bool
+    zone: Zone
+    chosen: str
 }
 
 /// A fresh app in `path`. The caller loads the places and the folders.
@@ -96,6 +102,10 @@ pub fn app_new(cfg: bangercore.Config, places: Vec<bangercore.Place>, home: str,
         dirty: true
         want_key: ""
         fx: Vec.new()
+        focus_after: ""
+        choosing: false
+        zone: Zone {}
+        chosen: ""
     }
 }
 
@@ -204,7 +214,9 @@ pub fn app_apply_config(mut a: App, cfg: bangercore.Config) {
     a.map = move map
     a.cmap = move cmap
     a.settings = move settings
-    a.dirty = true
+    a.b.options = app_options(cfg)
+    app_forget(mut a)
+    a.fx.push(.Load { path: a.b.here() })
 }
 
 /// Files around the cursor, so the loader can preview them ahead of time.
@@ -223,32 +235,6 @@ pub fn app_near_paths(a: App) -> Vec<str> {
         out.push(std.path.join(here, col.entries[i].name.clone()))
     }
     out
-}
-
-/// Whether the opener should treat this path as text for the editor.
-pub fn app_is_text_path(path: str) -> bool {
-    let ext = try { std.path.extension(path)? } catch { std.NotFound {} => return false }
-    let low = std.text.ascii_lower_str(ext)
-    match low {
-        "py" | "rs" | "md" | "json" | "toml" | "yaml" | "yml" | "sh" | "c" | "h" | "lua" |
-        "js" | "ts" | "txt" | "conf" | "ini" | "css" | "html" | "go" | "rb" | "nix" |
-        "sql" | "log" | "cfg" | "diff" | "patch" | "mk" => true
-        _ => false
-    }
-}
-
-/// One argument safe to paste into a `sh -c` line.
-pub fn app_shell_quote(s: str) -> str {
-    let out: str = "'"
-    let i = 0u64
-    while i < s.len() {
-        let d = std.text.decode_char(s, i)
-        if d.len == 0u64 { break }
-        let ch = s[i..i + d.len].clone()
-        if ch == "'" { out = "$out'\\''" } else { out = "$out$ch" }
-        i = i + d.len
-    }
-    "$out'"
 }
 
 // ---- what the app shows and hands out ---------------------------------------
@@ -335,18 +321,6 @@ pub fn app_tile(width: f32) -> f32 {
     if t < APP_TILE_MIN { APP_TILE_MIN } else if t > APP_TILE_MAX { APP_TILE_MAX } else { t }
 }
 
-/// The command line that opens `path`: an editor inside kitty for text, xdg-open otherwise.
-pub fn app_open_argv(path: str, text: bool, editor: str) -> Vec<str> {
-    let out: Vec<str> = ["kitty", "-e"]
-    if text {
-        out.push(editor.clone())
-        out.push(path.clone())
-        return out
-    }
-    let other: Vec<str> = ["xdg-open", path.clone()]
-    other
-}
-
 // ---- folders and previews ----------------------------------------------------
 
 /// Whether the app already has a usable column for `path`.
@@ -410,10 +384,48 @@ pub fn app_loaded(mut a: App, move r: bangercore.Loaded) {
             app_near_put(mut a.near, path, move preview)
         }
         .Folder { column } => {
+            let here = column.path == a.b.here()
             a.b.put_column(move column)
+            if here && !a.focus_after.is_empty() {
+                let want = std.mem.take(mut a.focus_after)
+                app_focus_path(mut a, want)
+            }
+            app_dir_preview(mut a)
             a.dirty = true
         }
     }
+}
+
+/// Drops every kept preview, because the files may have changed.
+pub fn app_forget(mut a: App) {
+    a.near = Vec.new()
+    a.preview_path = ""
+    a.requested = ""
+    a.dirty = true
+}
+
+/// A selected folder is previewed from its own column, so it has the user's sort and hidden files.
+fn app_dir_preview(mut a: App) {
+    let folder = match a.b.selected() {
+        .Some(e) => if e.is_dir() { std.path.join(a.b.here(), e.name) } else { "" },
+        .None => "",
+    }
+    if folder.is_empty() { return }
+    let shown: bangercore.Preview = match a.b.columns.get_view_str(folder) {
+        .Some(c) => if !c.error.is_empty() {
+            .Message { text: c.error.clone() }
+        } else if c.loaded {
+            .Dir { entries: c.entries.clone() }
+        } else {
+            .Empty
+        },
+        .None => .Empty,
+    }
+    a.preview = move shown
+    a.preview_path = folder
+    a.requested = ""
+    a.preview_id = 0u64
+    a.dirty = true
 }
 
 fn app_near_put(mut near: Vec<AppNear>, path: str, move preview: bangercore.Preview) {
@@ -446,10 +458,17 @@ pub fn app_preview_switch(mut a: App) -> Option<str> {
         return .None
     }
     if target == a.preview_path || target == a.requested { return .None }
+    let dir = match a.b.selected() { .Some(e) => e.is_dir(), .None => false }
+    if dir {
+        app_dir_preview(mut a)
+        return .None
+    }
     match app_near_get(a.near, target.clone()) {
         .Some(p) => {
             a.preview = move p
             a.preview_path = move target
+            a.requested = ""
+            a.preview_id = 0u64
             a.dirty = true
             .None
         }
@@ -559,8 +578,27 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     let key = app_normalize_key(k)
     if !a.confirm.is_none() { return app_confirm_key(mut a, key) }
     if a.console is .Some(_) {
+        a.dirty = true
         let step = bangercore.KeyMap.feed(a.cmap, mut a.kb, key)
+        if step is .Miss {
+            // The window sends Space as a key and every other character as text.
+            if key.code == 32u32 && key.mods == 0u8 { return app_text(mut a, " ") }
+            let usual = match key.code {
+                ui.tokens.KEY_ENTER => "execute",
+                ui.tokens.KEY_ESCAPE => "close",
+                ui.tokens.KEY_BACKSPACE => "delete -1",
+                _ => return Vec.new(),
+            }
+            return app_console_step(mut a, .Run { command: usual, count: .None, any: .None })
+        }
         return app_console_step(mut a, move step)
+    }
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+    // Without any binds there is no other way out.
+    if a.cfg.binds.is_empty() && key.code == 113u32 && key.mods == 0u8 {
+        return app_fx(mut a, [bangercore.Effect.Quit { all: true }])
     }
     let step = bangercore.KeyMap.feed(a.map, mut a.kb, key)
     match move step {
@@ -701,6 +739,8 @@ pub fn app_focus_path(mut a: App, path: str) {
 
 /// Records the progress of a running op for the bottom bar.
 pub fn app_set_progress(mut a: App, p: Option<bangercore.Progress>) {
+    // An unchanged value must not cause a new frame, or an idle window never rests.
+    if a.progress == p { return }
     a.progress = p.clone()
     a.dirty = true
 }
@@ -733,8 +773,24 @@ pub fn app_fx(mut a: App, move effects: Vec<bangercore.Effect>) -> Vec<bangercor
                 out.push(bangercore.Effect.Redraw)
             }
             .Quit { all } => {
+                if !all && a.b.tabs.len() > 1u64 {
+                    a.b.tab_close()
+                } else if a.busy {
+                    a.message = "A file operation is still running"
+                    a.bad = true
+                } else {
+                    a.quitting = true
+                }
+                a.dirty = true
+                out.push(bangercore.Effect.Redraw)
+            }
+            .Load { path } => {
+                app_forget(mut a)
+                out.push(bangercore.Effect.Load { path })
+            }
+            .Open { paths, .. } if a.choosing && !paths.is_empty() => {
+                a.chosen = paths[0u64].clone()
                 a.quitting = true
-                out.push(bangercore.Effect.Quit { all })
             }
             .Run { op } => {
                 let more = app_take_op(mut a, move op)
@@ -840,7 +896,7 @@ fn app_open_selected(mut a: App) -> Vec<bangercore.Effect> {
         .None => {
             let sel = a.b.selection()
             if sel.len() == 0u64 { return Vec.new() }
-            [bangercore.Effect.Open { paths: move sel, app: "" }]
+            app_fx(mut a, [bangercore.Effect.Open { paths: move sel, app: "" }])
         }
     }
 }
@@ -889,10 +945,15 @@ pub fn app_draw(a: App, mut v: ui.View<Msg>) {
 /// The body of the window in the chosen view.
 fn app_view(a: App, mut v: ui.View<Msg>) {
     match a.b.view {
-        .List => list(a.b, mut v)
-        .Grid => grid(a.b, a.pool, app_tile(v.width()), mut v)
-        _ => columns(a.b, mut v)
+        .List => list(a.b, a.zone, mut v)
+        .Grid => grid(a.b, a.pool, app_tile(v.width()), app_body(v.width(), v.height()), mut v)
+        _ => columns(a.b, app_body(v.width(), v.height()).w, mut v)
     }
+}
+
+/// The size of the middle pane. `View` only knows the size of the whole window.
+fn app_body(w: f32, h: f32) -> ui.Size {
+    ui.Size { w: w - SIDEBAR_W - APP_INSPECTOR_W - GAP * 2.0, h: h - TOP_BAR_H - STATUS_BAR_H }
 }
 
 /// The preview pane, with its own clipped width.
@@ -901,106 +962,5 @@ fn app_inspector(a: App, mut v: ui.View<Msg>) {
         .Some(png) => a.pool.get(png)
         .None => .None
     }
-    inspector(a.b.selected(), a.preview, image, mut v)
-}
-
-// ---- image decoding (used by main only) --------------------------------------
-
-/// One decoded image waiting for the pool.
-pub struct AppDecoded { path: str, image: Option<PoolBitmap> }
-
-/// Work shared with the decode worker: paths to decode, results, and a close flag.
-pub struct AppImages {
-    jobs: std.sync.Shared<std.sync.Mutex<Vec<str>>>
-    done: std.sync.Shared<std.sync.Mutex<Vec<AppDecoded>>>
-    closed: std.sync.Shared<std.sync.Mutex<bool>>
-}
-
-pub fn app_images_new() -> AppImages {
-    AppImages {
-        jobs: std.sync.Shared.new_mutex<Vec<str>>(Vec.new())
-        done: std.sync.Shared.new_mutex<Vec<AppDecoded>>(Vec.new())
-        closed: std.sync.Shared.new_mutex<bool>(false)
-    }
-}
-
-/// Another set of handles for the worker.
-pub fn app_images_share(q: AppImages) -> AppImages {
-    AppImages {
-        jobs: std.sync.Shared.share<std.sync.Mutex<Vec<str>>>(q.jobs)
-        done: std.sync.Shared.share<std.sync.Mutex<Vec<AppDecoded>>>(q.done)
-        closed: std.sync.Shared.share<std.sync.Mutex<bool>>(q.closed)
-    }
-}
-
-/// Releases the handles this owner holds. Call once per owner.
-pub fn app_images_release(move q: AppImages) {
-    std.sync.Shared.release_mutex<Vec<str>>(move q.jobs)
-    std.sync.Shared.release_mutex<Vec<AppDecoded>>(move q.done)
-    std.sync.Shared.release_mutex<bool>(move q.closed)
-}
-
-/// Asks for paths to be decoded. The same path is not queued twice.
-pub fn app_images_push(q: AppImages, paths: Vec<str>) {
-    std.sync.Shared.with_mutex<Vec<str>, ()>(q.jobs, |mut jobs| {
-        for p in paths {
-            if !jobs.contains(p.clone()) { jobs.push(p.clone()) }
-        }
-    })
-}
-
-/// Takes one path to decode, or nothing while the queue is empty.
-pub fn app_images_pop(q: AppImages) -> Option<str> {
-    std.sync.Shared.with_mutex<Vec<str>, Option<str>>(q.jobs, |mut jobs| {
-        if jobs.is_empty() { return .None }
-        try { Option.Some(jobs.remove(0u64)?) } catch { std.NotFound {} => Option.None }
-    })
-}
-
-/// Takes every finished decode.
-pub fn app_images_take(q: AppImages) -> Vec<AppDecoded> {
-    std.sync.Shared.with_mutex<Vec<AppDecoded>, Vec<AppDecoded>>(q.done, |mut done| {
-        std.mem.take(mut done)
-    })
-}
-
-/// True after the app asked the worker to stop.
-pub fn app_images_closed(q: AppImages) -> bool {
-    std.sync.Shared.with_mutex<bool, bool>(q.closed, |c| c)
-}
-
-/// Asks the worker to stop; the caller joins it afterwards.
-pub fn app_images_close(move q: AppImages) {
-    std.sync.Shared.with_mutex<bool, ()>(q.closed, |mut c| { c = true })
-    app_images_release(move q)
-}
-
-/// Offers one decode result to the pool.
-pub fn app_images_offer(mut p: ImagePool, move d: AppDecoded) {
-    p.offer(d.path, APP_EDGE, move d.image)
-}
-
-/// Decodes one image file down to at most `edge` pixels. `.None` when it cannot be read.
-pub fn app_decode_file(path: str, edge: u32) -> Option<PoolBitmap> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let bytes = try { std.sys.Fs.read_regular_bounded(path, APP_IMAGE_BYTES)? } catch { std.sys.IoError { .. } => return .None }
-    let img = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
-    let w = img.w
-    let h = img.h
-    if w == 0u32 || h == 0u32 { return .None }
-    let long: u32 = if w > h { w } else { h }
-    if long <= edge {
-        return .Some(PoolBitmap { w: w.to_u64(), h: h.to_u64(), rgba: img.pixels })
-    }
-    let sw = edge.to_f64() / w.to_f64()
-    let sh = edge.to_f64() / h.to_f64()
-    let scale = if sw < sh { sw } else { sh }
-    let nw: u32 = app_at_edge(w.to_f64() * scale)
-    let nh: u32 = app_at_edge(h.to_f64() * scale)
-    let small = try { image.resize(img, nw, nh)? } catch { image.Error.Malformed => return .None, image.Error.Unsupported => return .None, image.Error.PixelLimit { .. } => return .None }
-    .Some(PoolBitmap { w: nw.to_u64(), h: nh.to_u64(), rgba: small.pixels })
-}
-
-fn app_at_edge(v: f64) -> u32 {
-    let n = v.to_u32()
-    if n < 1u32 { 1u32 } else { n }
+    inspector(a.b.selected(), a.preview, image, ui.Size { w: APP_INSPECTOR_W - GAP * 2.0, h: app_body(v.width(), v.height()).h }, a.zone, mut v)
 }

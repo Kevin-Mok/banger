@@ -218,6 +218,12 @@ fn ImagePool.pool_loaded_total(p: ImagePool) -> u64 {
     total
 }
 
+/// Whether a decoded picture waits for `pump`.
+pub fn ImagePool.ready(p: ImagePool) -> bool {
+    for s in p.slots { if s.rgba.len() > 0 && p.pool_is_wanted(s.path) { return true } }
+    false
+}
+
 /// Uploads at most `min(budget, 4)` waiting images, in want order. Frees unwanted images to make room, never wanted ones.
 pub fn ImagePool.pump(mut p: ImagePool, mut w: ui.Window, budget: u64) needs { ui.WindowHost } {
     let limit = if budget < POOL_UPLOADS { budget } else { POOL_UPLOADS }

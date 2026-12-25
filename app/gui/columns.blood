@@ -115,11 +115,20 @@ fn columns_row_style(s: RowState) -> ui.Style {
     }
 }
 
-/// Every column of the open folder's ancestors, then the open folder itself, which is the last one.
-pub fn columns(b: bangercore.Browser, mut v: ui.View<Msg>) {
+/// Narrower columns than this cut most names.
+const COLUMNS_MIN_W: f32 = 170.0
+
+/// The first of `n` folders to show in `width` points. The open folder, the last one, always shows.
+pub fn columns_first(n: u64, width: f32) -> u64 {
+    let fit = std.num.max<u64>(std.f32.floor(width / COLUMNS_MIN_W).to_u64(), 1u64)
+    if n > fit { n - fit } else { 0u64 }
+}
+
+/// The open folder and as many of its parents as fit in `width`, the open folder last.
+pub fn columns(b: bangercore.Browser, width: f32, mut v: ui.View<Msg>) {
     let dirs = chain(b.here())
     v.row("columns", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        for i in 0..dirs.len() {
+        for i in columns_first(dirs.len(), width)..dirs.len() {
             let next = if i + 1 < dirs.len() { dirs[i + 1].clone() } else { "" }
             columns_folder_column(b, dirs[i].clone(), next, i, mut v)
         }
@@ -168,7 +177,7 @@ fn columns_entry_row(b: bangercore.Browser, path: str, e: bangercore.Entry, i: u
 }
 
 /// The open folder as a table: a header that sorts, then the rows.
-pub fn list(b: bangercore.Browser, mut v: ui.View<Msg>) {
+pub fn list(b: bangercore.Browser, zone: Zone, mut v: ui.View<Msg>) {
     let dir = b.here()
     let c = b.columns.get_view(dir)
     let count = if c is .Some(col) { col.entries.len() } else { 0u64 }
@@ -190,7 +199,7 @@ pub fn list(b: bangercore.Browser, mut v: ui.View<Msg>) {
                     let e = col.entries[i].clone()
                     let path = child_path(dir, e.name)
                     let state = row_state(b, path, i, cursor)
-                    columns_list_row(b, path, e, i, state, mut v)
+                    columns_list_row(b, path, e, i, state, zone, mut v)
                 }
             }
         }
@@ -205,7 +214,7 @@ fn columns_header_cell(b: bangercore.Browser, key: str, name: str, sort: bangerc
     }
 }
 
-fn columns_list_row(b: bangercore.Browser, path: str, e: bangercore.Entry, i: u64, state: RowState, mut v: ui.View<Msg>) {
+fn columns_list_row(b: bangercore.Browser, path: str, e: bangercore.Entry, i: u64, state: RowState, zone: Zone, mut v: ui.View<Msg>) {
     let st = v.style(columns_row_style(state))
     let is_dir = e.is_dir()
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW_H), style: st }) { mut v =>
@@ -213,7 +222,7 @@ fn columns_list_row(b: bangercore.Browser, path: str, e: bangercore.Entry, i: u6
         v.text_box("name", ui.field_single_line(e.name), ui.Sizing.Fill, ui.Sizing.Hug, ink)
         let size = if is_dir { "" } else { bangercore.human_size(e.size) }
         v.text_box("size", size, ui.Sizing.Fixed { pt: COLUMNS_SIZE_W }, ui.Sizing.Hug, ink)
-        v.text_box("mtime", date_text(e.mtime_ns), ui.Sizing.Fixed { pt: COLUMNS_MTIME_W }, ui.Sizing.Hug, ink)
+        v.text_box("mtime", date_text(e.mtime_ns + zone.shift(e.mtime_ns)), ui.Sizing.Fixed { pt: COLUMNS_MTIME_W }, ui.Sizing.Hug, ink)
     }
     v.on_input(|move ev| -> ui.Reply<Msg> {
         match ev.kind {

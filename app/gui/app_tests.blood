@@ -88,8 +88,7 @@ test "a colon opens the console and enter runs its line" {
     let _ = app_text(mut a, "quit")
     let effs = app_key(mut a, app_test_key(13u32))
     assert a.console is .None
-    assert effs.len() == 1u64
-    assert effs[0] is .Quit { .. }
+    assert effs == [bangercore.Effect.Redraw]
     assert a.quitting
 }
 
@@ -241,11 +240,6 @@ test "macros carry the file, folder, selection, buffer, tags and any key" {
     assert m2.any == "t"
 }
 
-test "an open uses the editor in kitty for text and xdg-open for the rest" {
-    assert app_open_argv("/x/a.py", true, "nvim") == ["kitty", "-e", "nvim", "/x/a.py"]
-    assert app_open_argv("/x/a.pdf", false, "nvim") == ["xdg-open", "/x/a.pdf"]
-}
-
 test "images wanted are the preview and the photos of a visible folder tile" {
     let a = app_test_app(Vec.new<bangercore.Bind>(), "/x", 0u64, 0u64)
     let photos: Vec<bangercore.Entry> = [
@@ -286,12 +280,6 @@ test "text typed in the window lands in the console" {
     assert a.console is .Some(c) && c.text == "cd"
 }
 
-test "a hostile name stays one shell argument" {
-    assert app_shell_quote("a b") == "'a b'"
-    assert app_shell_quote("x'y") == "'x'\\''y'"
-    assert app_shell_quote("-rf /") == "'-rf /'"
-}
-
 test "an image file decodes into a pool bitmap and shrinks to the edge" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("banger-gui-decode")?
@@ -321,4 +309,83 @@ fn app_test_has(paths: Vec<str>, want: str) -> bool {
         if p == want { return true }
     }
     false
+}
+
+fn app_test_folder(mut a: App, path: str, names: Vec<str>) {
+    let es: Vec<bangercore.Entry> = []
+    for n in names { es.push(bangercore.Entry { name: n.clone(), kind: .File }) }
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: path.clone(), entries: es, loaded: true } })
+}
+
+test "a file to select waits for its own folder" {
+    let a = app_new(app_test_config([]), [], "/home/t", "/c", "/x")
+    a.focus_after = "/x/b"
+    app_test_folder(mut a, "/", ["x"])
+    app_test_folder(mut a, "/x", ["a", "b"])
+    assert app_test_cursor(a) == 1u64
+}
+
+test "a load reaches main and drops kept previews" {
+    let a = app_test_app([], "/x", 2u64, 0u64)
+    a.near.push(AppNear { path: "/x/f0", preview: .Empty })
+    let effs = app_run_line(mut a, "set sort size")
+    assert effs.contains(bangercore.Effect.Load { path: "/x" })
+    assert a.near.is_empty()
+}
+
+test "quit closes one tab, waits for a running operation, then leaves" {
+    let a = app_test_app([], "/x", 1u64, 0u64)
+    a.b.tab_open("/y")
+    let _ = app_run_line(mut a, "quit")
+    assert !a.quitting && a.b.tabs.len() == 1u64
+    a.busy = true
+    let _ = app_run_line(mut a, "quit")
+    assert !a.quitting && a.bad
+    a.busy = false
+    let _ = app_run_line(mut a, "quit")
+    assert a.quitting
+}
+
+test "choosing a file quits with its path and starts nothing" {
+    let a = app_test_app([], "/x", 1u64, 0u64)
+    a.choosing = true
+    let effs = app_msg(mut a, .Open { index: 0u64 })
+    assert a.quitting && a.chosen == "/x/f0" && effs.is_empty()
+}
+
+test "the same progress twice draws nothing new" {
+    let a = app_test_app([], "/x", 1u64, 0u64)
+    a.dirty = false
+    app_set_progress(mut a, .None)
+    assert !a.dirty
+}
+
+test "enter and escape work in the console without any binds" {
+    let a = app_test_app([], "/x", 3u64, 0u64)
+    let _ = app_fx(mut a, [bangercore.Effect.Console { text: "move down=1", cursor: .None }])
+    let _ = app_key(mut a, app_test_key(ui.tokens.KEY_ENTER))
+    assert a.console.is_none() && app_test_cursor(a) == 1u64
+    let _ = app_fx(mut a, [bangercore.Effect.Console { text: "quit", cursor: .None }])
+    let _ = app_key(mut a, app_test_key(ui.tokens.KEY_ESCAPE))
+    assert a.console.is_none() && !a.quitting
+}
+
+test "space types into the console" {
+    let a = app_test_app([], "/x", 1u64, 0u64)
+    let _ = app_fx(mut a, [bangercore.Effect.Console { text: "a", cursor: .None }])
+    let _ = app_key(mut a, app_test_key(32u32))
+    let _ = app_text(mut a, "b")
+    let text = match a.console { .Some(c) => c.text.clone(), .None => "" }
+    assert text == "a b"
+}
+
+test "the pool asks for a frame only while a picture waits" {
+    let p = ImagePool.new()
+    p.want(["/a.png"], APP_EDGE)
+    let _ = p.next(4u64)
+    assert !p.ready()
+    p.offer("/a.png", APP_EDGE, .Some(PoolBitmap { w: 1u64, h: 1u64, rgba: [0u8, 0u8, 0u8, 255u8] }))
+    assert p.ready()
+    p.want([], APP_EDGE)
+    assert !p.ready()
 }

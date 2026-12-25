@@ -108,7 +108,7 @@ test "list header makes each column cell send its own sort key" {
     let b = columns_test_browser_at("/big", 3u64, 0u64)
     let v = ui.View.new<Msg>(64u64, 800.0, 400.0)
     v.begin()
-    list(b, mut v)
+    list(b, Zone {}, mut v)
     v.finish_build()
     let natural = false
     let size = false
@@ -137,7 +137,7 @@ test "columns with 100000 entries lays out only the visible rows" {
     let b = columns_test_browser_at("/big", 100000u64, 0u64)
     let v = ui.View.new<Msg>(512u64, 1000.0, 600.0)
     v.begin()
-    columns(b, mut v)
+    columns(b, 2000.0, mut v)
     v.finish_build()
     assert v.node_count() < 512u64
 }
@@ -146,7 +146,13 @@ test "list with 100000 entries lays out only the visible rows" {
     let b = columns_test_browser_at("/big", 100000u64, 0u64)
     let v = ui.View.new<Msg>(512u64, 1000.0, 600.0)
     v.begin()
-    list(b, mut v)
+    list(b, Zone {}, mut v)
     v.finish_build()
     assert v.node_count() < 512u64
+}
+
+test "narrow windows drop the outer folders, never the open one" {
+    assert columns_first(7u64, 690.0) == 3u64
+    assert columns_first(2u64, 690.0) == 0u64
+    assert columns_first(5u64, 10.0) == 4u64
 }

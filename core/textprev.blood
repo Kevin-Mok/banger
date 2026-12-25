@@ -23,10 +23,10 @@ const BBAT_EXTS: str = "rs,blood,b2,ts,tsx,mts,cts,js,jsx,mjs,cjs,py,pyi,pyw,go,
 const BBAT_NAMES: str = "makefile,dockerfile,containerfile,cargo.lock,cmakelists.txt,go.sum"
 const BAT_EXTS: str = "lua,kt,kts,swift,php,phtml,phps,rb,rake,tex,latex,nix,sol,hs,lhs,cs,scala,sc,dart,ex,exs,pl,pm,r,jl,vim,el,lisp,ml,mli,fs,fsx,clj,cljs,erl,hrl,groovy,gradle,cmake,bat,cmd,ps1,awk,sed,tcl,ada,adb,ads,vb,vbs,asm,s"
 
-/// ANSI 16-colour palette as `0x01RRGGBB`.
+/// ANSI 16-colour palette as `0x01RRGGBB`. Blue is lighter than usual, to be readable on black.
 const ANSI_RGB: [u32; 16] = [
     0x01000000u32, 0x01CD0000u32, 0x0100CD00u32, 0x01CDCD00u32,
-    0x010000EEu32, 0x01CD00CDu32, 0x0100CDCDu32, 0x01E5E5E5u32,
+    0x015C8DF5u32, 0x01CD00CDu32, 0x0100CDCDu32, 0x01E5E5E5u32,
     0x017F7F7Fu32, 0x01FF0000u32, 0x0100FF00u32, 0x01FFFF00u32,
     0x015C5CFFu32, 0x01FF00FFu32, 0x0100FFFFu32, 0x01FFFFFFu32,
 ]

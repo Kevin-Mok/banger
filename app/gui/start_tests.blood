@@ -1,0 +1,56 @@
+namespace bangergui
+
+test "every option banger passes on for --gui is accepted" {
+    let a = app_args(["--selectfile=/a=b", "--choosefile=/c", "--choosedir=/d", "--cmd=set sort size", "--cmd=x", "/p"])
+    assert a.bad.is_empty()
+    assert a.selectfile == "/a=b" && a.choosefile == "/c" && a.choosedir == "/d" && a.path == "/p"
+    assert a.cmds == ["set sort size", "x"]
+}
+
+test "a path may start with a dash after --, and unknown options are refused" {
+    assert app_args(["--", "-odd"]).path == "-odd"
+    assert !app_args(["--nope"]).bad.is_empty()
+    assert !app_args(["--headless-render"]).bad.is_empty()
+    assert app_args([]).path == "."
+}
+
+test "a hostile name stays one argument and never joins the shell line" {
+    let bad = "a'; echo hacked; $$(id)"
+    let argv = app_launch_argv(bangercore.Launch { line: "nvim -- \"$$@\"", args: [bad.clone()] })
+    assert argv == ["setsid", "-f", "kitty", "sh", "-c", "nvim -- \"$$@\"", "banger", bad]
+}
+
+test "a forked program needs no terminal, and flags add a pager or a pause" {
+    assert !app_launch_argv(bangercore.plan_shell("x", "-f")).contains("kitty")
+    assert app_launch_argv(bangercore.plan_shell("", "-t")) == ["setsid", "-f", "kitty"]
+    assert app_launch_argv(bangercore.plan_shell("x", "-p"))[5u64].contains("PAGER")
+    assert app_launch_argv(bangercore.plan_shell("x", "-w"))[5u64].contains("ENTER")
+}
+
+test "a changed folder is reported once" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("banger_gui_watch")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = std.r#test.TempDir.path(td).clone()
+        let q = app_images_new()
+        defer app_images_release(move q)
+        assert !app_images_watch(q, dir)
+        app_images_check(q)
+        assert !app_images_watch(q, dir)
+        std.sys.Fs.write(std.path.join(dir, "new"), b"x")?
+        app_images_check(q)
+        assert app_images_watch(q, dir)
+        assert !app_images_watch(q, dir)
+    }
+}
+
+test "local time follows each clock change" {
+    let z = Zone { changes: [(0i64, -5i64), (100i64, -4i64), (200i64, -5i64)] }
+    assert z.shift(50i64) == -5i64 && z.shift(100i64) == -4i64 && z.shift(999i64) == -5i64
+    provide { std.sys.Clock.Live } {
+        let real = zone_load()
+        for t in [1_700_000_000_000_000_000i64, 1_720_000_000_000_000_000i64] {
+            assert real.shift(t) == zone_at(t)
+        }
+    }
+}

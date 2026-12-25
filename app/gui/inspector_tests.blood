@@ -8,7 +8,7 @@ priv struct inspector_test_Case {
 }
 
 priv fn inspector_test_draw(c: inspector_test_Case, mut v: ui.View<Msg>) {
-    inspector(c.e.clone(), c.p.clone(), c.image, mut v)
+    inspector(c.e.clone(), c.p.clone(), c.image, ui.Size { w: v.vp().w, h: v.vp().h }, Zone {}, mut v)
 }
 
 /// Whether two sizes agree to a thousandth of a point.

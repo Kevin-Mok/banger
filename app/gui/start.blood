@@ -1,0 +1,152 @@
+/// The window's command line, and how it starts other programs.
+namespace bangergui
+
+/// What the command line asked for. The names match `banger`, which passes them on for `--gui`.
+pub struct AppArgs {
+    path: str = ""
+    selectfile: str = ""
+    choosefile: str = ""
+    choosedir: str = ""
+    cmds: Vec<str> = []
+    help: bool = false
+    version: bool = false
+    bad: str = ""
+}
+
+/// Reads the command line. The window host itself handles `--headless-render` and `--frames`.
+pub fn app_args(argv: Vec<str>) -> AppArgs {
+    let out = AppArgs {}
+    let options = true
+    let i = 0u64
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1u64
+        if options && arg == "--" {
+            options = false
+        } else if options && arg == "--help" {
+            out.help = true
+        } else if options && arg == "--version" {
+            out.version = true
+        } else if options && (arg == "--headless-render" || arg == "--frames") {
+            if i >= argv.len() {
+                out.bad = "${arg} needs a value"
+                return out
+            }
+            i += 1u64
+        } else if options && arg.starts_with("--selectfile=") {
+            out.selectfile = app_value(arg)
+        } else if options && arg.starts_with("--choosefile=") {
+            out.choosefile = app_value(arg)
+        } else if options && arg.starts_with("--choosedir=") {
+            out.choosedir = app_value(arg)
+        } else if options && arg.starts_with("--cmd=") {
+            out.cmds.push(app_value(arg))
+        } else if options && arg.starts_with("--headless-render=") {
+        } else if options && arg.starts_with("-") {
+            out.bad = "unknown option ${arg}"
+            return out
+        } else if out.path.is_empty() {
+            out.path = arg
+        } else {
+            out.bad = "only one path may be given"
+            return out
+        }
+    }
+    if out.path.is_empty() { out.path = "." }
+    out
+}
+
+fn app_value(arg: str) -> str {
+    let at = arg.find("=") ?? 0u64
+    arg[at + 1u64..arg.len()].clone()
+}
+
+pub fn app_help_lines() -> Vec<str> {
+    [
+        "banger-gui 0.1.0: banger in a window",
+        "",
+        "usage: banger-gui [OPTIONS] [PATH]",
+        "",
+        "  PATH                       folder to open, or a file to select (default: .)",
+        "  --selectfile=FILE          open with FILE selected; FILE is never written",
+        "  --choosefile=FILE          opening a file quits and writes its path to FILE",
+        "  --choosedir=FILE           write the last folder to FILE on quit",
+        "  --cmd=COMMAND              run a ranger command at start (repeatable)",
+        "  --headless-render OUT.png  draw one frame to a PNG file, without a display",
+        "  --help                     show this help and stop",
+        "  --version                  show the version and stop",
+    ]
+}
+
+/// The program to start for a launch. One that needs a terminal gets its own kitty window.
+/// File names stay separate arguments, never part of a shell line.
+pub fn app_launch_argv(l: bangercore.Launch) -> Vec<str> {
+    let argv: Vec<str> = ["setsid", "-f"]
+    let hidden = (l.fork || l.silent) && !l.terminal
+    if !hidden { argv.push("kitty") }
+    if l.line.is_empty() { return argv }
+    if l.pager && !hidden {
+        for p in ["sh", "-c", r#""$@" 2>&1 | ${PAGER:-less}"#, "banger"] { argv.push(p.clone()) }
+    } else if l.wait && !hidden {
+        for p in ["sh", "-c", r#""$@"; printf '\nPress ENTER to continue'; read -r _"#, "banger"] { argv.push(p.clone()) }
+    }
+    for p in ["sh", "-c", l.line.clone(), "banger"] { argv.push(p.clone()) }
+    for p in l.args { argv.push(p.clone()) }
+    argv
+}
+
+/// How to open `paths`: the user's rifle rules, else the desktop's own choice.
+pub fn app_open_plan(rules: Vec<bangercore.Rule>, c: bangercore.OpenContext, paths: Vec<str>, app: str, mime: str) -> bangercore.Launch {
+    if app == "display_file" {
+        return bangercore.Launch { line: r#"${PAGER:-less} -- "$@""#, args: paths.clone() }
+    }
+    let editor = app == "my_edit" || app == r#"$EDITOR"#
+    let name = if editor { r#"${VISUAL:-${EDITOR:-vi}}"# } else { app.clone() }
+    match bangercore.plan_open(rules, paths, mime, name, c) {
+        .Some(l) => l,
+        .None => bangercore.Launch { line: r#"xdg-open "$1""#, args: paths.clone(), fork: true },
+    }
+}
+
+/// Local time as a list of changes: from `ns` on, local time is `shift` ahead of UTC.
+/// Drawing cannot ask the system, so this is read once at the start.
+pub struct Zone { changes: Vec<(i64, i64)> = [] }
+
+pub fn Zone.shift(z: Zone, ns: i64) -> i64 {
+    let out = 0i64
+    for c in z.changes { if c.0 <= ns { out = c.1 } }
+    out
+}
+
+fn zone_at(ns: i64) -> i64 needs { std.sys.Clock } {
+    match try std.time.local(std.time.Timestamp { ns: ns }) {
+        .Ok(d) => {
+            let secs = std.time.days_from_civil(d.date) * 86400i64 + d.time.hour.to_i64() * 3600i64 + d.time.minute.to_i64() * 60i64 + d.time.second.to_i64()
+            (secs - ns / 1_000_000_000i64) * 1_000_000_000i64
+        }
+        .Err(_) => 0i64,
+    }
+}
+
+/// Finds every clock change from 1990 to 2040: one look a week, then the exact second.
+pub fn zone_load() -> Zone needs { std.sys.Clock } {
+    let sec = 1_000_000_000i64
+    let week = 604800i64
+    let z = Zone {}
+    let from = 631152000i64
+    let held = zone_at(from * sec)
+    z.changes.push((0i64, held))
+    for i in 0i64..2610i64 {
+        let lo = from + i * week
+        let hi = lo + week
+        let next = zone_at(hi * sec)
+        if next == held { continue }
+        while hi - lo > 1i64 {
+            let mid = (lo + hi) / 2i64
+            if zone_at(mid * sec) == held { lo = mid } else { hi = mid }
+        }
+        z.changes.push((hi * sec, next))
+        held = next
+    }
+    z
+}

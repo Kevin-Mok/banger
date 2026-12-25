@@ -111,6 +111,7 @@ priv fn grid_icon(name: str, kind: bangercore.Kind, tile: f32, mut v: ui.View<Ms
     let icon = bangercore.icon_for(name.clone(), kind)
     let glyph: str = std.text.from_scalar(icon.glyph)
     let style = v.style(ui.Style { color: .Some(grid_ink(TEXT)) })
+    let ink = v.style(ui.Style { color: .Some(grid_ink(if icon.color == 0u32 { TEXT } else { icon.color & 0xffffffu32 })), font: ui.Font { face: ICON_FACE, size_pt: tile / 2.5, explicit_face: true } })
     v.col("icon-wrap", ui.Box {
         w: .Fixed { pt: tile }
         h: .Fixed { pt: tile }
@@ -118,10 +119,7 @@ priv fn grid_icon(name: str, kind: bangercore.Kind, tile: f32, mut v: ui.View<Ms
         justify: .Center
         style
     }) { mut v =>
-        v.icon("icon", glyph, ui.Size { w: tile / 2.0, h: tile / 2.0 }, ui.IconSpec {
-            kind: .Emoji
-            tint: .StyleInk
-        })
+        v.text("icon", glyph, ink)
     }
 }
 
@@ -174,14 +172,14 @@ priv fn grid_tile(b: bangercore.Browser, pool: ImagePool, tile: f32, index: u64,
     } }
 }
 
-priv fn grid_tiles(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+priv fn grid_tiles(b: bangercore.Browser, pool: ImagePool, tile: f32, area: ui.Size, mut v: ui.View<Msg>) {
     let here: str = b.here()
     let col = match b.columns.get_view_str(here) {
         .None => return
         .Some(col) => col
     }
     let n: u64 = col.entries.len()
-    let available: f32 = std.f32.max(v.width(), tile)
+    let available: f32 = std.f32.max(area.w, tile)
     let per: f32 = tile + GAP
     let cols: u64 = std.num.max<u64>(std.f32.floor((available + GAP) / per).to_u64(), 1u64)
     let rows: u64 = (n + cols - 1u64) / cols
@@ -192,13 +190,15 @@ priv fn grid_tiles(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.
         heights.push(ui.engine.units(row_h))
         heads.push(false)
     }
-    let list = ui.VList.from(rows, 0u64, heights, heads, v.height(), 0.0)
-    let top_row: u64 = col.top / cols
+    let list = ui.VList.from(rows, 0u64, heights, heads, area.h, 0.0)
+    // The row of the cursor stays on screen whatever the column's own scroll says.
+    let fit: u64 = std.num.max<u64>(std.f32.floor(area.h / row_h).to_u64(), 1u64)
+    let top_row: u64 = bangercore.scroll_top(col.cursor / cols, col.top / cols, rows, fit)
     let _ = list.scroll_to(top_row.to_i64() * ui.engine.units(row_h))
     let at = list.shown()
     v.list("grid-tiles", ui.Box { h: .Fill }, at, |mut v| {
         for row in at.first..at.end {
-            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: row_h } }) { mut v =>
+            v.row_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: GAP }) { mut v =>
                 let first: u64 = row * cols
                 let last: u64 = std.num.min<u64>(first + cols, n)
                 for index in first..last {
@@ -223,8 +223,8 @@ priv fn grid_say(mut v: ui.View<Msg>, text: str) {
     }
 }
 
-/// `tile` is each tile's width in points; rows show only what the window can.
-pub fn grid(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+/// `tile` is each tile's width in points and `area` the space for all of them.
+pub fn grid(b: bangercore.Browser, pool: ImagePool, tile: f32, area: ui.Size, mut v: ui.View<Msg>) {
     let size: f32 = if std.f32.is_finite(tile) && tile > 0.0 { tile } else { 1.0 }
     let here: str = b.here()
     let col = match b.columns.get_view_str(here) {
@@ -244,5 +244,5 @@ pub fn grid(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Ms
         grid_say(mut v, "This folder is empty")
         return
     }
-    grid_tiles(b, pool, size, mut v)
+    grid_tiles(b, pool, size, area, mut v)
 }

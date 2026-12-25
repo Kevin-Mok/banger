@@ -1,15 +1,6 @@
 /// `banger-gui`: the window's entry point, its loop, and the work it starts.
 namespace bangergui
 
-/// What the command line asked for.
-struct AppArgs {
-    path: str = ""
-    png: str = ""
-    help: bool = false
-    version: bool = false
-    bad: str = ""
-}
-
 /// One snapshot of a running file op.
 struct AppOpNow {
     progress: Option<bangercore.Progress>
@@ -41,24 +32,49 @@ fn app_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.
     let args = app_args(std.os.args())
     if !args.bad.is_empty() {
         std.sys.Stdio.eprintln("banger-gui: ${args.bad}")
-        std.sys.Stdio.eprintln("usage: banger-gui [--headless-render OUT.png] [PATH]")
+        std.sys.Stdio.eprintln("try: banger-gui --help")
         return 2u8
     }
     if args.help {
-        for line in app_help_lines() { std.sys.Stdio.eprintln(line) }
+        for line in app_help_lines() { app_print(line) }
         return 0u8
     }
     if args.version {
-        std.sys.Stdio.eprintln("banger-gui 0.1.0")
+        app_print("banger-gui 0.1.0")
         return 0u8
     }
     let home = app_home()
     let confdir = std.path.join(home.clone(), ".config/ranger")
     let cfg = app_load_cfg(std.path.join(confdir.clone(), "rc.conf"), home.clone())
     let places = app_load_places(home.clone())
-    let start = try { std.path.resolve(args.path.clone())? } catch { std.sys.IoError { .. } => args.path.clone() }
+    let given = if args.selectfile.is_empty() { args.path.clone() } else { args.selectfile.clone() }
+    let start = try { std.path.resolve(given)? } catch { std.sys.IoError { .. } => given.clone() }
+    let st = try { Option.Some(std.sys.Fs.stat(start)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(found) = st else {
+        std.sys.Stdio.eprintln("banger-gui: no such file or folder: ${given}")
+        return 2u8
+    }
+    // A file is shown selected in its own folder.
+    let select = ""
+    if !(found.kind is std.sys.FileKind.Dir) || !args.selectfile.is_empty() {
+        select = start.clone()
+        start = std.path.parent(start) ?? "/"
+    }
+    let rules = bangercore.parse_rifle(app_read(std.path.join(confdir, "rifle.conf")))
+    let context = bangercore.OpenContext {
+        has: bangercore.found_tools(bangercore.rifle_tools(rules), std.sys.Env.var_non_empty("PATH") ?? "")
+        x11: true
+        terminal: true
+    }
     let cache = app_cache_dir(home.clone())
     let a: App = app_new(cfg, places, home.clone(), confdir.clone(), start.clone())
+    a.focus_after = select
+    a.zone = zone_load()
+    a.choosing = !args.choosefile.is_empty()
+    for line in args.cmds {
+        let effs = app_run_line(mut a, line.clone())
+        app_queue(mut a, move effs)
+    }
     let loader = bangercore.Loader.new(cache)
     let lwork = bangercore.Loader.share(loader)
     let images = app_images_new()
@@ -72,7 +88,7 @@ fn app_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.
         let loader2 = fork { bangercore.Loader.work(bangercore.Loader.share(loader)) }
         let decoder = fork { app_decode_work(app_images_share(images)) }
         let opworker = fork { app_op_work(token, app_ops_share(ops)) }
-        code = app_loop(mut a, mut lwork, images, ops, home.clone())
+        code = app_loop(mut a, mut lwork, images, ops, home.clone(), rules, context)
         token.cancel()
         bangercore.Loader.close(move lwork)
         app_images_close(move iclose)
@@ -85,20 +101,25 @@ fn app_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.
         app_images_release(move images)
         app_ops_release(move ops)
     }
+    if !args.choosedir.is_empty() { app_write(args.choosedir, a.b.here()) }
+    if !a.chosen.is_empty() { app_write(args.choosefile, a.chosen) }
     code
 }
 
 /// The window loop: one turn, then the work around it. Returns the exit code.
-fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: AppOps, home: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, ui.WindowHost } {
+fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: AppOps, home: str, rules: Vec<bangercore.Rule>, context: bangercore.OpenContext) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.Signals, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
+    r.font(ICON_FACE, ICON_FONT)
     r.set_quit_policy(ui.app.QuitPolicy.LastWindowClosed)
-    r.set_idle_wait_ms(16u64)
-    let editor = app_editor()
-    let focus_path: str = ""
-    let awaiting_reload = false
+    // Answers come from other tasks, which cannot wake the window. It looks often for a while after
+    // something happened, and rarely when nothing does.
+    let quiet: u64 = 0u64
+    let focused = false
     let running = true
     while running {
+        r.set_idle_wait_ms(if quiet < 120u64 { 16u64 } else { 150u64 })
+        quiet += 1u64
         running = r.next(
             mut a,
             { _state, mut sh => app_shell(mut sh) },
@@ -109,18 +130,24 @@ fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: A
                 app_queue(mut state, move effs)
             } },
         )
+        // Keys only reach a focused element, and it must be drawn once before it can take focus.
+        if !focused {
+            focused = r.send(mut a, ui.app.MAIN, .Tick, { mut _state, move _m, mut cmds => cmds.focus(ui.key("root")) })
+        }
         if a.quitting { r.request_quit() }
         if !running { break }
         app_resize_from(mut a, r)
         let effs = app_take_fx(mut a)
+        if a.dirty || !effs.is_empty() || a.busy { quiet = 0u64 }
         let to_run: Option<bangercore.Op> = .None
         for e in move effs {
             match move e {
-                .Shell { line, flags: _ } => {
-                    let argv: Vec<str> = ["kitty", "-e", "sh", "-c", line.clone()]
-                    app_detach(argv)
+                .Shell { line, flags } => app_launch(mut a, bangercore.plan_shell(line, flags)),
+                .Open { paths, app } => {
+                    let mime = if paths.is_empty() { "" } else { bangercore.mime_of(paths[0u64]) }
+                    app_launch(mut a, app_open_plan(rules, context, paths, app, mime))
                 }
-                .Open { paths, app } => app_open_paths(paths, app, editor),
+                .Load { path } => bangercore.Loader.load_dir(mut loader, path, a.b.options),
                 .Run { op } => to_run = .Some(move op),
                 .Source { path } => {
                     let fresh = app_load_cfg(path, home)
@@ -140,10 +167,8 @@ fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: A
             app_ops_reset(ops)
             app_op_finished(mut a)
             if !now.error.is_empty() { app_say(mut a, now.error.clone(), true) }
-            if now.created.len() > 0u64 {
-                focus_path = now.created[0u64].clone()
-                awaiting_reload = true
-            }
+            if now.created.len() > 0u64 { a.focus_after = now.created[0u64].clone() }
+            app_forget(mut a)
             bangercore.Loader.load_dir(mut loader, a.b.here(), a.b.options)
             r.invalidate(ui.app.MAIN)
         }
@@ -164,10 +189,10 @@ fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: A
                 r.invalidate(ui.app.MAIN)
             }
         }
-        if awaiting_reload && app_column_loads(a, a.b.here()) && !focus_path.is_empty() {
-            app_focus_path(mut a, focus_path.clone())
-            focus_path = ""
-            awaiting_reload = false
+        // Another program changed the open folder, for example one started from here.
+        if app_images_watch(images, a.b.here()) {
+            app_forget(mut a)
+            bangercore.Loader.load_dir(mut loader, a.b.here(), a.b.options)
         }
         app_images_cycle(mut a, images, mut r)
         if a.dirty {
@@ -178,10 +203,15 @@ fn app_loop(mut a: App, mut loader: bangercore.Loader, images: AppImages, ops: A
     0u8
 }
 
-/// The windows the shell asks for, and the timer that keeps the loop polling.
+/// Starts a planned program in the open folder.
+fn app_launch(mut a: App, l: bangercore.Launch) needs { std.sys.Process } {
+    let argv = app_launch_argv(l)
+    if !app_start(argv, a.b.here()) { app_say(mut a, "cannot start ${argv[2u64]}", true) }
+}
+
+/// The one window.
 fn app_shell(mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window(ui.app.MAIN, "banger-gui", 1200.0, 800.0)
-    sh.every("poll", std.time.millis(16), Msg.Tick)
 }
 
 /// Copies the window size into the app, so pages and previews fit.
@@ -205,7 +235,7 @@ fn app_images_cycle(mut a: App, images: AppImages, mut r: ui.app.Runner<ui.app.M
     let key = std.text.join(wants.clone(), "\n")
     if key != a.want_key {
         a.pool.want(wants.view_of(), APP_EDGE)
-        app_images_push(images, wants)
+        app_images_keep(images, wants)
         a.want_key = move key
     }
     let need = a.pool.next(4u64)
@@ -217,6 +247,7 @@ fn app_images_cycle(mut a: App, images: AppImages, mut r: ui.app.Runner<ui.app.M
         }
         r.invalidate(ui.app.MAIN)
     }
+    if !a.pool.ready() { return }
     let uploaded = r.with_window(ui.app.MAIN, |mut sh| { a.pool.pump(mut sh, 4u64) })
     if uploaded { r.invalidate(ui.app.MAIN) }
 }
@@ -224,6 +255,7 @@ fn app_images_cycle(mut a: App, images: AppImages, mut r: ui.app.Runner<ui.app.M
 /// One decode worker. It waits for paths, decodes them, and returns after `close`.
 fn app_decode_work(move q: AppImages) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     defer app_images_release(move q)
+    let idle = 0u64
     loop {
         if app_images_closed(q) { break }
         match app_images_pop(q) {
@@ -232,6 +264,8 @@ fn app_decode_work(move q: AppImages) needs { std.sys.Fs, std.sys.Process, std.t
                 app_images_store(q, path.clone(), move img)
             }
             .None => {
+                idle += 1u64
+                if idle % 50u64 == 0u64 { app_images_check(q) }
                 try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled {} => break }
             }
         }
@@ -241,7 +275,6 @@ fn app_decode_work(move q: AppImages) needs { std.sys.Fs, std.sys.Process, std.t
 /// Stores one decode result, in a named call a task can make.
 fn app_images_store(q: AppImages, path: str, move image: Option<PoolBitmap>) {
     std.sync.Shared.with_mutex<Vec<AppDecoded>, ()>(q.done, |mut done| {
-        if done.len() >= 8u64 { return }
         done.push(AppDecoded { path: path.clone(), image: move image })
     })
 }
@@ -277,8 +310,8 @@ fn app_run_one(op: bangercore.Op, token: std.tasks.CancelToken, q: AppOps) needs
     let failed = ""
     let created: Vec<str> = try {
         bangercore.run_op(op, token, |p| app_op_note(q, p))?
-    } catch { std.sys.IoError { .. } => {
-        failed = "the operation failed"
+    } catch { std.sys.IoError { kind, path } => {
+        failed = "${std.sys.IoKind.message(kind)}: ${path}"
         Vec.new()
     } }
     app_op_set(q, .None, true, created, failed.clone())
@@ -345,53 +378,32 @@ fn app_ops_reset(q: AppOps) {
 
 // ---- opening programs --------------------------------------------------------
 
-/// Runs `argv` without waiting for it and without holding the window.
-fn app_detach(argv: Vec<str>) needs { std.sys.Process } {
-    let line: str = ""
-    for i in 0..argv.len() {
-        let part = app_shell_quote(argv[i].clone())
-        if i > 0u64 { line = "$line " }
-        line = "$line$part"
-    }
-    let full = "$line >/dev/null 2>&1 &"
-    let cmd = app_shell_command(full)
-    let _done: Option<std.sys.Output> = try { Option.Some(std.sys.Process.run(cmd)?) } catch { std.sys.IoError { .. } => Option.None, std.sys.Nonzero { .. } => Option.None }
-}
-
-/// Runs one shell line detached.
-fn app_detach_line(line: str) needs { std.sys.Process } {
-    let full = "$line >/dev/null 2>&1 &"
-    let cmd = app_shell_command(full)
-    let _done: Option<std.sys.Output> = try { Option.Some(std.sys.Process.run(cmd)?) } catch { std.sys.IoError { .. } => Option.None, std.sys.Nonzero { .. } => Option.None }
-}
-
-fn app_shell_command(line: str) -> std.sys.Command {
-    let args: Vec<str> = Vec.new()
-    args.push("-c")
-    args.push(line.clone())
-    std.sys.Command {
-        program: "sh"
+/// Starts `argv` in `dir` and does not wait for it.
+fn app_start(argv: Vec<str>, dir: str) -> bool needs { std.sys.Process } {
+    let args: Vec<str> = []
+    for i in 1u64..argv.len() { args.push(argv[i].clone()) }
+    let cmd = std.sys.Command {
+        program: argv[0u64].clone()
         args: move args
-        cwd: ""
+        cwd: dir.clone()
         stdout: std.sys.Stream.Null
         stderr: std.sys.Stream.Null
         timeout_ns: 0u64
     }
+    try { let _ = std.sys.Process.run(cmd)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
 }
 
-/// Opens the selection: the editor for text, xdg-open otherwise, all in kitty.
-fn app_open_paths(paths: Vec<str>, app: str, editor: str) needs { std.sys.Process } {
-    if !app.is_empty() {
-        for i in 0..paths.len() {
-            let one = "$app ${app_shell_quote(paths[i].clone())}"
-            app_detach_line(one)
-        }
-        return
+/// A small text file, or nothing when it cannot be read.
+fn app_read(path: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Err(_) => "",
     }
-    for p in paths {
-        let text = app_is_text_path(p.clone())
-        let argv = app_open_argv(p.clone(), text, editor)
-        app_detach(argv)
+}
+
+fn app_write(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())? } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("banger-gui: cannot write ${path}: ${std.sys.IoKind.message(kind)}")
     }
 }
 
@@ -401,13 +413,6 @@ fn app_home() -> str needs { std.sys.Host } {
     match std.sys.Env.var_non_empty("HOME") {
         .Some(h) => h
         .None => "/"
-    }
-}
-
-fn app_editor() -> str needs { std.sys.Host } {
-    match std.sys.Env.var_non_empty("EDITOR") {
-        .Some(e) => e
-        .None => "nvim"
     }
 }
 
@@ -431,61 +436,12 @@ fn app_cache_dir(home: str) -> str needs { std.sys.Host } {
     std.path.join(base, "thumbnails")
 }
 
-/// Reads the command line. `--headless-render OUT.png [PATH]` is passed through to the host.
-fn app_args(argv: Vec<str>) -> AppArgs {
-    let out = AppArgs {}
-    let ended = false
-    let i = 0u64
-    while i < argv.len() {
-        let arg = argv[i].clone()
-        if ended {
-            if out.path.is_empty() { out.path = arg }
-            i += 1u64
-            continue
-        }
-        if arg == "--" {
-            ended = true
-        } else if arg == "--help" {
-            out.help = true
-        } else if arg == "--version" {
-            out.version = true
-        } else if arg == "--headless-render" {
-            if i + 1u64 >= argv.len() {
-                out.bad = "--headless-render needs a file name"
-                return out
-            }
-            out.png = argv[i + 1u64].clone()
-            i += 1u64
-        } else if arg == "--frames" {
-            if i + 1u64 >= argv.len() {
-                out.bad = "--frames needs a number"
-                return out
-            }
-            i += 1u64
-        } else if arg.starts_with("--headless-render=") {
-            out.png = arg.replace("--headless-render=", "")
-        } else if arg.starts_with("-") && arg != "-" {
-            out.bad = "unknown option ${arg}"
-            return out
-        } else if out.path.is_empty() {
-            out.path = arg
-        } else {
-            out.bad = "only one folder may be given"
-            return out
-        }
-        i += 1u64
-    }
-    if out.png.is_empty() { out.png = out.png.clone() }
-    if out.path.is_empty() { out.path = "." }
-    out
-}
-
-fn app_help_lines() -> Vec<str> {
-    ["banger-gui 0.1.0: banger in a window", "", "usage: banger-gui [--headless-render OUT.png] [PATH]", "  --headless-render OUT.png  draw one frame to a PNG file, without a display", "  --version  print the version and stop", "  --help     print this text and stop"]
-}
-
 /// Shows a message in the bottom bar.
 fn app_say(mut a: App, text: str, bad: bool) {
     let effs: Vec<bangercore.Effect> = [bangercore.Effect.Notify { text: text.clone(), bad }]
     let _ = app_fx(mut a, move effs)
+}
+
+fn app_print(line: str) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("${line}\n").view_of()) ?? false
 }

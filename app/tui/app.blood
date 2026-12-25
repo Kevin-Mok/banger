@@ -43,6 +43,12 @@ pub struct App {
     pub bookmarks_dirty: bool = false
     pub history: Vec<str> = []
     pub history_dirty: bool = false
+    /// A bulk rename's editor file and the files it lists, until the plan is read back.
+    pub bulk_seq: u64 = 0
+    pub bulk_file: str = ""
+    pub bulk_paths: Vec<str> = []
+    pub bulk_go: bool = false
+    pub bulk_ops: Vec<bangercore.Op> = []
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -615,6 +621,9 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     if a.pending is .Some(_) {
         return app_confirmed(mut a, k.code == 121u32 || k.code == 89u32)
     }
+    if !a.bulk_ops.is_empty() {
+        return app_bulk_confirmed(mut a, k.code == 121u32 || k.code == 89u32)
+    }
     if a.console is .Some(_) {
         return app_console_key(mut a, k)
     }
@@ -816,8 +825,13 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             app_pick(mut a, dirs_only)
             .None
         },
-        bangercore.Effect.BulkRename { .. } => {
-            a.message = "not wired yet: bulkrename"
+        bangercore.Effect.BulkRename { paths } => {
+            a.bulk_seq += 1u64
+            a.bulk_file = "${a.home}/.cache/banger/bulkrename-${a.bulk_seq}.txt"
+            a.bulk_paths = paths.clone()
+            a.bulk_go = true
+            a.message = ""
+            a.bad = false
             a.dirty = true
             .None
         },
@@ -829,6 +843,61 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
 fn app_bookmark_key(rest: str) -> str {
     let t = rest.trim()
     if t.is_empty() { "'" } else { t.clone() }
+}
+
+/// The y/N answer to a bulk rename's plan. `y` runs every rename it holds.
+pub fn app_bulk_confirmed(mut a: App, yes: bool) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = Vec.new()
+    let ops = std.mem.take(mut a.bulk_ops)
+    a.question = ""
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+    if yes {
+        for op in ops { out.push(bangercore.Effect.Run { op: op.clone() }) }
+    }
+    out
+}
+
+/// The editor file and paths `main` must write and open, once per `BulkRename`.
+pub fn app_bulk_take(mut a: App) -> Option<(str, Vec<str>)> {
+    if !a.bulk_go { return .None }
+    a.bulk_go = false
+    .Some((a.bulk_file.clone(), a.bulk_paths.clone()))
+}
+
+/// The edited list to read after the editor closes, if a bulk rename asked for one.
+pub fn app_bulk_after(mut a: App) -> Option<(str, Vec<str>)> {
+    if a.bulk_file.is_empty() { return .None }
+    let file = a.bulk_file.clone()
+    let paths = a.bulk_paths.clone()
+    a.bulk_file = ""
+    .Some((file, paths))
+}
+
+/// Plans the renames from the edited list: problems are shown, a real plan waits for y/N,
+/// and an unchanged list does nothing at all.
+pub fn app_bulk_plan(mut a: App, paths: Vec<str>, edited: str) {
+    let plan = bangercore.plan_renames(paths.clone(), edited)
+    a.bulk_paths = []
+    a.dirty = true
+    if !plan.problems.is_empty() {
+        a.message = std.text.join(plan.problems.clone(), "; ")
+        a.bad = true
+        a.bulk_ops = []
+        return
+    }
+    if plan.ops.is_empty() {
+        a.message = ""
+        a.bad = false
+        a.bulk_ops = []
+        return
+    }
+    let question = "Rename ${paths.len()} files? (y/N)"
+    a.message = question.clone()
+    a.question = question
+    a.bad = false
+    a.bulk_ops = plan.ops
 }
 
 /// A command only the app can run. The rest are added card by card.

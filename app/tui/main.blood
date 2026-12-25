@@ -62,6 +62,11 @@ fn app_write(path: str, text: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Writes a small file and says whether it worked.
+fn app_write_ok(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Banger's own tags, history and bookmarks. Ranger's files are read once and never written.
 fn app_userdata_load(mut a: App, home: str) needs { std.sys.Fs } {
     let data = std.path.join(home.clone(), ".local/share/banger")
@@ -192,6 +197,24 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
                     app_after_child(mut a)
                 } else {
                     child = .Some(c)
+                }
+            },
+            .None => {},
+        }
+        match app_bulk_take(mut a) {
+            .Some(pair) => {
+                let (file, paths) = pair
+                let text = bangercore.rename_list(paths)
+                let parent = try { std.path.parent(file.clone())? } catch { std.NotFound { .. } => "".clone() }
+                if !parent.is_empty() {
+                    let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
+                }
+                if !app_write_ok(file.clone(), text) {
+                    a.message = "cannot write ${file}"
+                    a.bad = true
+                } else {
+                    let l = bangercore.Launch { line: "${a.editor} \"$@\"", args: [file], wait: true }
+                    child = .Some(app_child(l, a.browser.here()))
                 }
             },
             .None => {},
@@ -423,6 +446,14 @@ fn app_sessions(mut a: App, mut l: bangercore.Loader) -> i32 needs {
             .Some(c) => {
                 let ok = app_run_child(c)
                 app_after_child(mut a)
+                match app_bulk_after(mut a) {
+                    .Some(pair) => {
+                        let (file, paths) = pair
+                        let edited = app_read(file)
+                        app_bulk_plan(mut a, paths, edited)
+                    },
+                    .None => {}
+                }
                 if !ok {
                     a.message = "cannot start ${c.argv[0u64]}"
                     a.bad = true

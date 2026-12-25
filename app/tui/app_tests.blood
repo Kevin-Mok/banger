@@ -572,3 +572,46 @@ test "user data is due only after a change" {
     assert app_history_due(a) is .None
     assert app_bookmarks_due(a) is .None
 }
+
+test "a bulk rename effect asks for its own editor file" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.BulkRename { paths: ["/home/u/p/a".clone(), "/home/u/p/b".clone()] })
+    assert a.bulk_go
+    assert a.bulk_file == "/home/u/.cache/banger/bulkrename-1.txt"
+    assert a.bulk_paths == ["/home/u/p/a", "/home/u/p/b"]
+    match app_bulk_take(mut a) {
+        .Some(pair) => {
+            assert pair.0 == "/home/u/.cache/banger/bulkrename-1.txt"
+            assert pair.1.len() == 2u64
+        },
+        .None => assert false,
+    }
+    assert !a.bulk_go
+}
+
+test "an unchanged bulk rename list does nothing" {
+    let a = app_test_new([])
+    app_bulk_plan(mut a, ["/home/u/p/a.txt".clone(), "/home/u/p/b.txt".clone()], "a.txt\nb.txt\n")
+    assert a.bulk_ops.is_empty()
+    assert a.message.is_empty()
+    assert !a.bad
+}
+
+test "a bulk rename problem is shown and runs nothing" {
+    let a = app_test_new([])
+    app_bulk_plan(mut a, ["/home/u/p/a.txt".clone()], "a/b\n")
+    assert a.bulk_ops.is_empty()
+    assert a.bad
+    assert a.message.contains("name contains")
+}
+
+test "a bulk rename plan waits for y and then runs every operation" {
+    let a = app_test_new([])
+    app_bulk_plan(mut a, ["/home/u/p/a.txt".clone(), "/home/u/p/b.txt".clone()], "c.txt\nd.txt\n")
+    assert a.bulk_ops.len() == 2u64
+    assert a.message.contains("Rename 2 files?")
+    let effects = app_key(mut a, app_test_key(121u32, 0u8))
+    assert effects.len() == 2u64
+    assert effects[0u64] == bangercore.Effect.Run { op: bangercore.Op.Rename { from: "/home/u/p/a.txt", to: "/home/u/p/c.txt" } }
+    assert a.bulk_ops.is_empty()
+}

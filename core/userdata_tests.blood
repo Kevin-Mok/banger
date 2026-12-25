@@ -1,0 +1,207 @@
+namespace bangercore
+
+test "load_tags reads the default and the named tags" {
+    let tags = load_tags("/a b\nx:/c\n")
+    assert tags.len() == 2
+    assert tags.lookup("/a b") == .Some("*")
+    assert tags.lookup("/c") == .Some("x")
+}
+
+test "load_tags and tags_text keep odd lines as they were" {
+    let text = "weird line\n\nabcd:/x\n:x\n"
+    assert tags_text(load_tags(text)) == text
+}
+
+test "tags_text keeps hostile paths" {
+    let esc = userdata_test_escape()
+    let tags: Map<str, str> = Map.new()
+    tags.insert("/d/-rf", "*")
+    tags.insert("/d/%s", "x")
+    tags.insert("/d/a \"b\".txt", "*")
+    tags.insert("$esc name", "p")
+    tags.insert("/d/a b", "*")
+    assert tags_text(tags) == "/d/-rf\nx:/d/%s\n/d/a \"b\".txt\np:$esc name\n/d/a b\n"
+}
+
+test "tags_text does not forge a line for a path with a newline" {
+    let tags: Map<str, str> = Map.new()
+    tags.insert("/ok", "*")
+    tags.insert("/a\nb", "*")
+    tags.insert("/after", "*")
+    assert tags_text(tags) == "/ok\n/after\n"
+}
+
+test "load_history keeps the newest commands" {
+    let two = load_history("a\nb\nc\n", 2)
+    assert two.len() == 2
+    assert two[0] == "b"
+    assert two[1] == "c"
+    let all = load_history("a\nb\nc\n", 5)
+    assert all.len() == 3
+    assert all[0] == "a"
+    assert load_history("a\nb\n", 0).len() == 0
+}
+
+test "load_history drops blank lines and keeps hostile commands" {
+    let esc = userdata_test_escape()
+    let h = load_history("  \n-rf -- %s\n\n\"quoted\" $esc\n", 10)
+    assert h.len() == 2
+    assert h[0] == "-rf -- %s"
+    assert h[1] == "\"quoted\" $esc"
+}
+
+test "history_text writes one command a line and keeps the newest" {
+    let lines: Vec<str> = ["a", "b", "c", ""]
+    let text = history_text(lines, 2)
+    assert text == "b\nc\n"
+    assert history_text(lines.clone(), 0) == ""
+    let back = load_history(text, 2)
+    assert back.len() == 2
+    assert back[0] == "b"
+}
+
+test "history_text never splits one command into two lines" {
+    let lines: Vec<str> = ["-rf\n-- %s"]
+    assert history_text(lines, 1) == "-rf -- %s\n"
+}
+
+test "yank_text gives paths, names and folders" {
+    let paths: Vec<str> = ["/d/a.txt", "/d/b"]
+    assert yank_text("path", paths) == "/d/a.txt\n/d/b\n"
+    assert yank_text("name", paths) == "a.txt\nb\n"
+    assert yank_text("dir", paths) == "/d\n/d\n"
+}
+
+test "yank_text name_without_extension leaves dot files whole" {
+    let paths: Vec<str> = ["/d/a.tar.gz", "/d/.hidden", "/d/noext", "/d/a."]
+    assert yank_text("name_without_extension", paths) == "a.tar\n.hidden\nnoext\na\n"
+}
+
+test "yank_text keeps hostile names verbatim" {
+    let esc = userdata_test_escape()
+    let paths: Vec<str> = ["/d/-rf", "/d/a b", "/d/\"q\"", "/d/%s", "/d/a\nb", "/d/$esc"]
+    assert yank_text("name", paths) == "-rf\na b\n\"q\"\n%s\na\nb\n$esc\n"
+}
+
+test "yank_text with an unknown kind or no paths gives nothing" {
+    assert yank_text("nothing", ["/d/a"]).is_empty()
+    assert yank_text("path", Vec.new()).is_empty()
+}
+
+test "save_text writes, replaces and truncates" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        let p = tmp.join("note.txt")?
+        save_text(p, "one\ntwo\n")?
+        assert std.sys.Fs.read_text(p)? == "one\ntwo\n"
+        save_text(p, "three")?
+        assert std.sys.Fs.read_text(p)? == "three"
+        save_text(p, "")?
+        assert std.sys.Fs.read_text(p)? == ""
+    }
+}
+
+test "save_text keeps the mode of an existing file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        let p = tmp.join("mode.txt")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), std.sys.OpenHow.CreateNew, 0x1A0u32)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        std.sys.Fs.write_all(fd, std.bytes.of_str("x").view_of())?
+        let before = (std.sys.Fs.stat(p)?.mode) & 0x0FFFu16
+        save_text(p, "y")?
+        let after = (std.sys.Fs.stat(p)?.mode) & 0x0FFFu16
+        assert before != 0u16
+        assert after == before
+    }
+}
+
+test "save_text follows a symlink and leaves it a link" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        std.sys.Fs.create_dir(tmp.join("real")?)?
+        let target = tmp.join("real/t.txt")?
+        std.sys.Fs.write_atomic(target, std.bytes.of_str("old").view_of())?
+        let link = tmp.join("link.txt")?
+        std.sys.Fs.symlink("real/t.txt", link)?
+        save_text(link, "new")?
+        assert std.sys.Fs.lstat(link)?.kind == std.sys.FileKind.Symlink
+        assert std.sys.Fs.read_text(target)? == "new"
+        assert std.sys.Fs.read_text(link)? == "new"
+    }
+}
+
+test "save_text fails when the folder is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        let p = tmp.join("no/such/file")?
+        assert (try save_text(p, "x")).ok() is .None
+        assert !(std.sys.Fs.exists(tmp.join("no")?)?)
+    }
+}
+
+test "clipboard candidates are xclip then xsel" {
+    let tools = userdata_clipboard_tools()
+    assert tools.len() == 2
+    assert tools[0].0 == "xclip"
+    assert tools[0].1.len() == 2
+    assert tools[0].1[0] == "-selection"
+    assert tools[0].1[1] == "clipboard"
+    assert tools[1].0 == "xsel"
+    assert tools[1].1.len() == 2
+    assert tools[1].1[0] == "-b"
+    assert tools[1].1[1] == "-i"
+}
+
+test "clipboard helper sends exactly the text through standard input" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        let dir = tmp.join("bin dir")?
+        std.sys.Fs.create_dir(dir)?
+        let prog = "$dir/fake xclip"
+        userdata_test_script(prog, "#!/bin/sh\ncat > \"$$1\"\n")?
+        let out = "$dir/got"
+        let esc = userdata_test_escape()
+        let text = "-rf \"q\" %s $esc\nline two\n"
+        let err = userdata_clipboard_run(prog, [out.clone()], text.clone())
+        assert err is .None
+        assert std.sys.Fs.read_text(out)? == text
+    }
+}
+
+test "clipboard helper reports a program that exits nonzero" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("banger-userdata")?
+        defer { tmp.close() ?? () }
+        let prog = tmp.join("noisy")?
+        userdata_test_script(prog, "#!/bin/sh\ncat > /dev/null\nexit 9\n")?
+        let none: Vec<str> = []
+        assert userdata_clipboard_run(prog, none, "x").is_some()
+    }
+}
+
+test "copy_text fails when the clipboard tool cannot start" {
+    provide { std.sys.Process.Test } {
+        assert (try copy_text("hi")).ok() is .None
+    }
+}
+
+/// A terminal escape code, built from bytes so the source stays plain.
+fn userdata_test_escape() -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(27u8)
+    b.push_str("[31m")
+    b.to_str() ?? ""
+}
+
+/// An executable script for the clipboard tests.
+fn userdata_test_script(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 493u32)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(body).view_of())?
+}

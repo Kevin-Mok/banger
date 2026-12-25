@@ -1,0 +1,218 @@
+/// Tags, console history and the clipboard.
+namespace bangercore
+
+/// `~/.../tagged` as path -> tag. Ranger's format: a bare path means the `*` tag, `X:path` a named one.
+/// A path with a newline cannot be written back: one entry is one line, and a raw newline would
+/// forge a tag for another file. Unknown and ambiguous lines load as `*` paths, so they survive
+/// `tags_text` unchanged.
+pub fn load_tags(text: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let pair = userdata_parse_tag_line(line.clone())
+        m.insert(pair.1, pair.0)
+    }
+    m
+}
+
+/// The tagged file for `load_tags`, in insertion order. A `*` tag is a bare path; any other
+/// single character is written as `X:path`. Entries that cannot be written without corrupting
+/// the file (a newline or carriage return in the path, an empty or multi-character tag) are left out.
+pub fn tags_text(tags: Map<str, str>) -> str {
+    let out = ""
+    for key in tags.keys() {
+        let tag = tags.lookup(key.clone()) ?? "*"
+        if !userdata_tag_writable(tag.clone()) { continue }
+        if key.contains("\n") || key.contains("\r") { continue }
+        if tag == "*" {
+            out.push(key.clone())
+        } else {
+            out.push(tag.clone())
+            out.push(":")
+            out.push(key.clone())
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Writes `text` atomically, keeping the mode of an existing file and following a symlink.
+pub fn save_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dest = userdata_resolve_symlinks(path)?
+    // `Fs.write` publishes atomically and keeps an existing file's permission bits.
+    std.sys.Fs.write(dest, std.bytes.of_str(text))?
+}
+
+/// The last `max` commands, oldest first. Blank lines are not commands.
+pub fn load_history(text: str, max: u64) -> Vec<str> {
+    let all: Vec<str> = Vec.new()
+    for line in text.lines() {
+        let row = userdata_single_line(line.clone())
+        if row.trim().is_empty() { continue }
+        all.push(row)
+    }
+    userdata_keep_last(move all, max)
+}
+
+/// The history file for `load_history`: one command a line, the newest `max` only.
+pub fn history_text(lines: Vec<str>, max: u64) -> str {
+    // Drop non-commands first, so a blank line cannot push a real command out of `max`.
+    let clean: Vec<str> = Vec.new()
+    for i in 0..lines.len() {
+        let row = userdata_single_line(lines[i].clone())
+        if row.trim().is_empty() { continue }
+        clean.push(row)
+    }
+    let kept = userdata_keep_last(move clean, max)
+    let out = ""
+    for i in 0..kept.len() {
+        out.push(kept[i].clone())
+        out.push("\n")
+    }
+    out
+}
+
+/// Clipboard text for `path`, `name`, `dir` or `name_without_extension`, one a line. Names are
+/// data: quotes, spaces, newlines, a leading `-`, `%` and escape codes pass through untouched.
+pub fn yank_text(what: str, paths: Vec<str>) -> str {
+    let out = ""
+    for i in 0..paths.len() {
+        if what == "path" {
+            out.push(paths[i].clone())
+        } else if what == "name" {
+            out.push(userdata_base_name(paths[i].clone()))
+        } else if what == "dir" {
+            out.push(userdata_parent_path(paths[i].clone()))
+        } else if what == "name_without_extension" {
+            out.push(userdata_stem(userdata_base_name(paths[i].clone())))
+        } else {
+            continue
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Copies `text` to the X clipboard through `xclip`, or `xsel` when `xclip` is missing or fails.
+pub fn copy_text(text: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let tools = userdata_clipboard_tools()
+    let last: Option<std.sys.IoError> = .None
+    for i in 0..tools.len() {
+        let err = userdata_clipboard_run(tools[i].0, tools[i].1, text)
+        if err is .None { return }
+        last = err
+    }
+    let .Some(e) = last else {
+        fail std.sys.io(std.sys.IoKind.NotFound, "xclip")
+    }
+    fail e
+}
+
+/// The clipboard programs to try, in order, with their arguments.
+fn userdata_clipboard_tools() -> Vec<(str, Vec<str>)> {
+    let v: Vec<(str, Vec<str>)> = Vec.new()
+    let a: Vec<str> = ["-selection", "clipboard"]
+    v.push(("xclip", a))
+    let b: Vec<str> = ["-b", "-i"]
+    v.push(("xsel", b))
+    v
+}
+
+/// Feeds `text` to `program` through its standard input. `None` means it took the text.
+fn userdata_clipboard_run(program: str, args: Vec<str>, text: str) -> Option<std.sys.IoError> needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i].clone())
+    }
+    let spawned: std.Result<std.sys.PipeChild, std.sys.IoError> = try { std.Result.Ok { value: std.sys.spawn_stdin(cmd)? } } catch { e => std.Result.Err { error: e } }
+    let child = match spawned {
+        .Err(e) => return .Some(e),
+        .Ok(c) => c,
+    }
+    let wrote: std.Result<(), std.sys.IoError> = try { std.Result.Ok { value: std.sys.PipeChild.write_all(mut child, std.bytes.of_str(text.clone()).view_of())? } } catch { e => std.Result.Err { error: e } }
+    if wrote is .Err(e) {
+        std.sys.PipeChild.abort(move child)
+        return .Some(e)
+    }
+    let closed: std.Result<std.sys.Output, std.sys.IoError> = try { std.Result.Ok { value: std.sys.PipeChild.close(move child)? } } catch { e => std.Result.Err { error: e } }
+    let output = match closed {
+        .Err(e) => return .Some(e),
+        .Ok(o) => o,
+    }
+    match output.status {
+        std.sys.Exit.Code { code } => if code == 0u8 { .None } else { .Some(std.sys.io(std.sys.IoKind.Invalid, program.clone())) },
+        _ => .Some(std.sys.io(std.sys.IoKind.Invalid, program.clone())),
+    }
+}
+
+/// Ranger's tag line: a one-character tag before a colon, else the `*` tag over the whole line.
+fn userdata_parse_tag_line(line: str) -> (str, str) {
+    let i = 0
+    while i < line.len() && line.byte(i) != 58 { i += 1 }
+    if i == 1 && line.len() > 2 {
+        return (line[0..1].clone(), line[2..line.len()].clone())
+    }
+    ("*", line.clone())
+}
+
+/// Whether a tag can be written without loading back as a different tag.
+fn userdata_tag_writable(tag: str) -> bool {
+    if tag == "*" { return true }
+    tag.len() == 1 && tag.byte(0) != 58 && tag.byte(0) != 10 && tag.byte(0) != 13
+}
+
+/// Follows a chain of symlinks so the write lands in the target file, not on the link.
+fn userdata_resolve_symlinks(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = path.clone()
+    let hops: u64 = 0
+    while hops < 40u64 {
+        if !std.sys.Fs.exists(p.clone())? { return p }
+        let st = std.sys.Fs.lstat(p.clone())?
+        if !(st.kind is std.sys.FileKind.Symlink) { return p }
+        let target = std.sys.Fs.read_link(p.clone())?
+        p = if target.starts_with("/") {
+            target
+        } else {
+            std.path.join(userdata_parent_path(p.clone()), target)
+        }
+        hops += 1
+    }
+    fail std.sys.io(std.sys.IoKind.Invalid, path)
+}
+
+/// The newest `max` entries, oldest first.
+fn userdata_keep_last(move v: Vec<str>, max: u64) -> Vec<str> {
+    if max == 0u64 { return Vec.new() }
+    if v.len() <= max { return v }
+    Vec.slice(v, v.len() - max, v.len())
+}
+
+/// One line, whatever came in: a newline in a command would otherwise forge a second entry.
+fn userdata_single_line(s: str) -> str {
+    let a = s.replace("\n", " ")
+    a.replace("\r", " ")
+}
+
+/// The last `/`-separated part of a path.
+fn userdata_base_name(p: str) -> str {
+    let i = p.len()
+    while i > 0 && p.byte(i - 1) != 47 { i -= 1 }
+    p[i..p.len()].clone()
+}
+
+/// The part before the last `/`; `.` when the path has no folder.
+fn userdata_parent_path(p: str) -> str {
+    if p == "/" { return "/" }
+    let i = p.len()
+    while i > 0 && p.byte(i - 1) != 47 { i -= 1 }
+    if i == 0 { return "." }
+    if i == 1 { return "/" }
+    p[0..i - 1].clone()
+}
+
+/// A name without its last extension; a leading dot is not an extension.
+fn userdata_stem(name: str) -> str {
+    let i = name.len()
+    while i > 0 && name.byte(i - 1) != 46 { i -= 1 }
+    if i > 1 { return name[0..i - 1].clone() }
+    name.clone()
+}

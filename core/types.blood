@@ -73,6 +73,8 @@ pub enum Effect {
     Pick { dirs_only: bool }
     BulkRename { paths: Vec<str> }
     SetSetting { name: str, value: str }
+    /// Asks `question` (y/N) and runs exactly this `op` on yes. It carries the paths, so a later change of the selection cannot redirect it.
+    Confirm { question: str, op: Op }
     /// A command only the app can run: pager, tasks, bookmarks, log, help, clipboard, saving tags.
     App { command: Command }
 }

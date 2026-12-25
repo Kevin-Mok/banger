@@ -10,6 +10,8 @@ pub struct Macros {
     tagged: Vec<str> = []
     confdir: str = ""
     any: str = ""
+    /// For a leading `~` in `cd`, `tab_new`, `source`, `mkdir`, `touch` and `rename`.
+    home: str = ""
 }
 
 /// Splits `chain a; b` and replaces aliases.

@@ -26,7 +26,7 @@ The rule: add `_` to the full name. If that is taken, add `_0`, `_1` and so on i
 | one folder with something in it | asks `Confirm deletion of: full (y/N)` |
 | two or more marked | asks `Confirm deletion of: a.txt, b.txt (y/N)` |
 
-Ours: `delete` asks in the same cases, then moves to Trash. `delete!` always asks, then deletes for good.
+Ours: `delete` asks in the same cases and for every folder (the listing does not know which are empty), then moves to Trash. `delete!` always asks, then deletes for good.
 
 ## Keys
 

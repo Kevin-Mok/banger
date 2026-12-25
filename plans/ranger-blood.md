@@ -129,7 +129,7 @@ namespace rbcore
     Redraw, Quit { all: bool }, Load { path: str }, Open { paths: Vec<str>, app: str }, Shell { line: str, flags: str }
     Console { text: str, cursor: Option<u64> }, Pager { title: str, text: str }, Run(Op), Notify { text: str, bad: bool }
     Source { path: str }, Pick { dirs_only: bool }, BulkRename { paths: Vec<str> }, SetSetting { name: str, value: str }
-    App { command: Command }
+    App { command: Command }, Confirm { question: str, op: Op }
 }
 /// `fg` 0 is the terminal's default; otherwise 0x01RRGGBB.
 @derive(Eq, Show) pub struct Span { text: str, fg: u32 = 0, bold: bool = false, italic: bool = false }

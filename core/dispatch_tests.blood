@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 // Helpers. Everything is in memory: no test here touches the disk.
 
@@ -765,7 +765,7 @@ test "extracthere quotes hostile copied archives and unpacks each one" {
 
 test "extracthere really unpacks two archives through sh" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let td = std.r#test.TempDir.with_prefix("rb_dispatch_extract")?
+        let td = std.r#test.TempDir.with_prefix("banger_dispatch_extract")?
         defer std.r#test.TempDir.close_quiet(move td)
         let root = std.r#test.TempDir.path(td)
         let src = std.path.join(root.clone(), "src")
@@ -1099,4 +1099,26 @@ test "every command in the ranger docs is accepted for one file" {
             assert !dispatch_test_bad(x.clone())
         }
     }
+}
+
+test "chmod parts apply in order, like chmod" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a"]))
+    let cases: Vec<(str, u16, u16)> = [
+        ("u=rw,u-w", 0o4700u16, 0o400u16), ("a+x,o-x", 0o001u16, 0o110u16), ("u+w-w", 0o200u16, 0u16),
+        ("u=rwx,u=r", 0o4700u16, 0o400u16),
+    ]
+    for (mode, clear, set) in cases {
+        let e = dispatch(mut b, dispatch_test_cmd("chmod", mode), dispatch_test_macros("/t"), 28u64)
+        assert dispatch_test_op(e[0u64].clone()) == .Some(Op.Chmod { paths: ["/t/a"], clear: clear, set: set })
+    }
+}
+
+test "tab_open ends visual mode before it switches" {
+    let b = dispatch_test_browser("/t", dispatch_test_files(["a", "b", "c"]))
+    let m = dispatch_test_macros("/t")
+    let _ = dispatch(mut b, dispatch_test_cmd("tab_new", ""), m, 28u64)
+    let _ = dispatch(mut b, dispatch_test_cmd("toggle_visual_mode", ""), m, 28u64)
+    let _ = dispatch(mut b, dispatch_test_cmd("tab_open", "1"), m, 28u64)
+    assert b.tab == 0u64
+    assert b.visual.is_none()
 }

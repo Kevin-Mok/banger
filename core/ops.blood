@@ -233,11 +233,14 @@ priv fn delete_forever(paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails {
     []
 }
 
-priv fn make_links(sources: Vec<str>, into: str, hard: bool, relative: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn make_links(sources: Vec<str>, into: str, hard: bool, relative: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let made: Vec<str> = []
     for src in sources {
         let target = free_target(std.path.join(into, leaf(src)))?
-        if hard {
+        if hard && std.sys.Fs.lstat(src)?.kind == std.sys.FileKind.Dir {
+            // The system refuses to hard-link a folder, so make the folders and link the files in them.
+            run_argv(["cp", "-al", "--", src.clone(), target.clone()])?
+        } else if hard {
             std.sys.Fs.link_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(target))?
         } else {
             let to = if relative { std.path.relative(into, src) } else { src.clone() }

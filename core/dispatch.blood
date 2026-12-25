@@ -591,7 +591,7 @@ priv fn dispatch_tab_open(mut b: Browser, c: Command) -> Vec<Effect> {
     match want {
         .Some(n) => {
             if n >= 1i64 && n.to_u64() <= b.tabs.len() {
-                b.tab = (n - 1i64).to_u64()
+                b.tab_step(n - 1i64 - b.tab.to_i64())
                 return dispatch_load_for(b)
             }
         }
@@ -915,6 +915,7 @@ priv fn dispatch_symbolic_part(s: str, x_ok: bool) -> Option<(u16, u16)> {
             if mask & 0o700u16 != 0u16 { clear = clear | 0o4000u16 }
             if mask & 0o070u16 != 0u16 { clear = clear | 0o2000u16 }
             if mask & 0o007u16 != 0u16 { clear = clear | 0o1000u16 }
+            set = set & ~clear
             i += 1u64
         } else if c == 43u8 || c == 45u8 {
             op = c
@@ -943,6 +944,7 @@ priv fn dispatch_symbolic_part(s: str, x_ok: bool) -> Option<(u16, u16)> {
                 set = set | bits
             } else if op == 45u8 {
                 clear = clear | bits
+                set = set & ~bits
             } else {
                 set = set | bits
             }
@@ -964,8 +966,9 @@ priv fn dispatch_symbolic_bits(s: str, x_ok: bool) -> Option<(u16, u16)> {
         if part.is_empty() { return .None }
         match dispatch_symbolic_part(part, x_ok) {
             .Some((c, v)) => {
+                // A later part wins over an earlier one, as in chmod.
                 clear = clear | c
-                set = set | v
+                set = (set & ~c) | v
             }
             .None => return .None,
         }

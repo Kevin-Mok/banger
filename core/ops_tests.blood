@@ -668,3 +668,21 @@ test "a move whose last step fails keeps the source and leaves no temp behind" {
         assert ops_test_count_temps("$root/dst")? == 0
     }
 }
+
+test "a hard link of a folder links every file inside it" {
+    provide { rbtest } {
+        let td = std.r#test.TempDir.with_prefix("banger_ops_subtree")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/-src/in")?
+        std.sys.Fs.make_dir_all("$root/to")?
+        put("$root/-src/in/a", "one")?
+        let made = make_links(["$root/-src"], "$root/to", true, false)?
+        assert made == ["$root/to/-src"]
+        // Writing through one name shows through the other only when both are the same file.
+        let c = std.sys.command("sh")
+        for a in ["-c", "printf two >> \"$$1\"", "sh", "$root/to/-src/in/a"] { std.sys.arg(mut c, a) }
+        let _ = std.sys.Process.run(c)?
+        assert text_of("$root/-src/in/a")? == "onetwo"
+    }
+}

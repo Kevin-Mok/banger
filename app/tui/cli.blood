@@ -6,9 +6,9 @@ namespace banger
 pub struct Args {
     /// Folder to open. A plain word, or `.` when none is given.
     path: str = "."
-    /// Write the selected file path here when `banger` quits (`--selectfile`).
+    /// Open with this file selected (`--selectfile`). It is the user's own file: never write to it.
     selectfile: str = ""
-    /// Write the chosen file path here on quit (`--choosefile`).
+    /// Opening a file quits and writes its path here (`--choosefile`).
     choosefile: str = ""
     /// Write the current folder here on quit (`--choosedir`).
     choosedir: str = ""
@@ -30,7 +30,7 @@ pub enum Parsed {
     Bad { text: str }
 }
 
-const cli_help: str = "usage: banger [OPTIONS] [PATH]\n\n  PATH                 folder to open (default: .)\n  --selectfile=FILE    write the selected file path to FILE on quit\n  --choosefile=FILE    write the chosen file path to FILE on quit\n  --choosedir=FILE     write the current folder to FILE on quit\n  --cmd=COMMAND        run a ranger command at start (repeatable)\n  --gui                open the window instead of the terminal\n  --check-config       report binds and list lines that cannot run\n  --list               print the folder listing\n  --json               machine-readable output (needs --list or --check-config)\n  --help               show this help and stop\n  --version            show the version and stop\n  --                   end options, so PATH may start with a dash\n"
+const cli_help: str = "usage: banger [OPTIONS] [PATH]\n\n  PATH                 folder to open, or a file to select (default: .)\n  --selectfile=FILE    open with FILE selected; FILE is never written\n  --choosefile=FILE    opening a file quits and writes its path to FILE\n  --choosedir=FILE     write the last folder to FILE on quit\n  --cmd=COMMAND        run a ranger command at start (repeatable)\n  --gui                open the window instead of the terminal\n  --check-config       report binds and list lines that cannot run\n  --list               print the folder listing\n  --json               machine-readable output (needs --list or --check-config)\n  --help               show this help and stop\n  --version            show the version and stop\n  --                   end options, so PATH may start with a dash\n"
 
 const cli_version: str = "banger 0.1.0\n"
 

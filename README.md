@@ -25,10 +25,11 @@ different Clang.
 From this folder:
 
 ```sh
+git clone --depth 1 -b v0.0.22 https://github.com/anomalyco/blood.git .ref/blood
 scripts/install
 ```
 
-That builds both release binaries and copies them to `~/.local/bin`, with a
+The first line fetches the Blood packages the build uses. The second builds both release binaries and copies them to `~/.local/bin`, with a
 desktop file in `~/.local/share/applications`. It never uses `sudo`. It does
 not touch your `r` or `ranger` aliases, your ranger keys, or your i3 config.
 
@@ -60,10 +61,10 @@ line it cannot run. It does not open anything.
 ```
 usage: banger [OPTIONS] [PATH]
 
-  PATH                 folder to open (default: .)
-  --selectfile=FILE    write the selected file path to FILE on quit
-  --choosefile=FILE    write the chosen file path to FILE on quit
-  --choosedir=FILE     write the current folder to FILE on quit
+  PATH                 folder to open, or a file to select (default: .)
+  --selectfile=FILE    open with FILE selected; FILE is never written
+  --choosefile=FILE    opening a file quits and writes its path to FILE
+  --choosedir=FILE     write the last folder to FILE on quit
   --cmd=COMMAND        run a ranger command at start (repeatable)
   --gui                open the window instead of the terminal
   --check-config       report binds and list lines that cannot run
@@ -76,8 +77,9 @@ usage: banger [OPTIONS] [PATH]
 
 ## What differs from ranger
 
-- `:delete` asks first, then moves the file to Trash with `gio trash`
-  (from glib). Ranger deletes for good. `:delete!` deletes for good here too,
+- `:delete` moves the file to Trash with `gio trash`
+  (from glib). It asks first for a folder or for several files. Ranger deletes
+  for good. `:delete!` deletes for good here too,
   and always asks first.
 - `eval` runs only the known patterns. Every other line is listed by
   `banger --check-config` instead of being run.

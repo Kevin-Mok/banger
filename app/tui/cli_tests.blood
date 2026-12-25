@@ -214,3 +214,10 @@ test "text reports drop escape codes from config lines" {
     cfg.unsupported = ["/c:2: eval \x1b[31mred\nx"]
     assert config_report(cfg, false) == "binds: 0\nunsupported: 1\n/c:2: eval [31mredx"
 }
+
+test "--help says that --selectfile only selects, because writing would destroy the file" {
+    match parse_args(["--help"]) {
+        .Print { text } => assert text.contains("open with FILE selected; FILE is never written"),
+        _ => assert false,
+    }
+}

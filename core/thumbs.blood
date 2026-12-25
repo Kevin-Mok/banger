@@ -432,11 +432,11 @@ priv fn thumb_tool_image(abs: str, tool: str, dir: str) -> image.Image needs { s
     if tool == "heic" {
         thumb_run("heif-convert", [thumb_arg(abs), thumb_arg(out)])?
     } else if tool == "pdf" {
-        thumb_run("pdftoppm", ["-png", "-f", "1", "-l", "1", thumb_arg(abs), thumb_arg(out)])?
+        thumb_run("pdftoppm", ["-png", "-singlefile", "-scale-to", "1024", thumb_arg(abs), thumb_arg(out)])?
     } else {
         thumb_video_frame(abs, out)?
     }
-    let file = if tool == "pdf" { "${out}-1.png" } else { out }
+    let file = if tool == "pdf" { "${out}.png" } else { out }
     let bytes = try { std.sys.Fs.read(file)? } catch { std.sys.IoError { kind, .. } => fail .Io { why: std.sys.IoKind.message(kind) } }
     try { image.decode(bytes, image.Caps.default())? } catch {
         image.Error.Unsupported => fail .Unsupported,
@@ -448,9 +448,8 @@ priv fn thumb_tool_image(abs: str, tool: str, dir: str) -> image.Image needs { s
 /// own header; when it cannot be read, the first frame stands in.
 priv fn thumb_video_frame(abs: str, out: str) needs { std.sys.Process } fails { ThumbError } {
     let probe = std.sys.command("ffmpeg")
+    // The duration is printed at the normal log level only, so it must not be lowered here.
     std.sys.arg(mut probe, "-hide_banner")
-    std.sys.arg(mut probe, "-loglevel")
-    std.sys.arg(mut probe, "error")
     std.sys.arg(mut probe, "-i")
     std.sys.arg(mut probe, thumb_arg(abs))
     std.sys.timeout(mut probe, tool_timeout_ns())

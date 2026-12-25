@@ -461,3 +461,37 @@ test "a large image is shrunk before it is turned" {
         assert got.pixels == want.pixels
     }
 }
+
+test "a video thumbnail shows the middle, not the first frame" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-middle")?
+        defer t.close() ?? ()
+        let mp4 = t.join("v.mp4")?
+        // One red second, then three blue ones: only the first frame is red, the middle is blue.
+        let made = thumb_made("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=64x48:d=1", "-f", "lavfi", "-i", "color=blue:s=64x48:d=3", "-filter_complex", "[0][1]concat", "-c:v", "mpeg4", "-y", mp4.clone()])
+        if !made {
+            thumb_note("skip: video sample could not be made by its tool\n")
+            return
+        }
+        let thumb = image.decode(std.sys.Fs.read(make_thumb(t.join("cache")?, mp4, 256)?)?, image.Caps.default())?
+        assert thumb.pixels[0] < 60 && thumb.pixels[2] > 180
+    }
+}
+
+test "a PDF with more than nine pages becomes a thumbnail" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-pages")?
+        defer t.close() ?? ()
+        let png = t.join("s.png")?
+        std.sys.Fs.write_atomic(png, small_png())?
+        let pdf = t.join("s.pdf")?
+        let args: Vec<str> = Vec.new()
+        for _k in 0..12 { args.push(png.clone()) }
+        args.push(pdf.clone())
+        if !thumb_made("convert", args.view_of()) {
+            thumb_note("skip: PDF sample could not be made by its tool\n")
+            return
+        }
+        assert !(try make_thumb(t.join("cache")?, pdf, 256)).is_err()
+    }
+}

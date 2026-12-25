@@ -383,3 +383,46 @@ test "files open by the rifle rules, the editor by name, and the desktop otherwi
     assert app_open(a, ["/x/a.zzz"], "", "").line.starts_with("xdg-open")
     assert app_open(a, ["/x/a.zzz"], r#"$EDITOR"#, "").line.contains("EDITOR:-vi")
 }
+
+test "a pager effect opens with its title and lines" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Pager { title: "help", text: "first\nsecond\n" })
+    assert a.pager is .Some(_)
+    let p = app_pager(a)
+    match p {
+        .Some(pg) => assert pg.title == "help" && pg.lines.len() == 2u64,
+        .None => assert false,
+    }
+    let app = tui.TestApp.new<Msg>(40u16, 6u16)
+    app.draw { mut v => app_draw(a, app_test_chrome(), mut v) }
+    assert app.contains("help")
+    assert app.contains("first")
+    assert app.contains("second")
+}
+
+test "the pager context scrolls a whole page of rows minus the title" {
+    let a = app_test_new([app_test_bind(.Pager, "j", "pager_move down=1.0 pages=True")])
+    let many = std.text.with_capacity(64u64)
+    for i in 0..40u64 { many.push("L${i}.\n") }
+    let _ = app_effect(mut a, bangercore.Effect.Pager { title: "t", text: move many })
+    app_pager_page(mut a, 10u16)
+    let _ = app_key(mut a, app_test_key(106u32, 0u8))
+    match app_pager(a) {
+        .Some(pg) => assert pg.top == 9u64,
+        .None => assert false,
+    }
+}
+
+test "q and Escape close the pager" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Pager { title: "t", text: "a\n" })
+    let _ = app_key(mut a, app_test_key(113u32, 0u8))
+    assert a.pager is .None
+    let _ = app_effect(mut a, bangercore.Effect.Pager { title: "t", text: "a\n" })
+    let _ = app_key(mut a, app_test_key(terminal.KEY_ESCAPE, 0u8))
+    assert a.pager is .None
+}
+
+fn app_test_chrome() -> Chrome {
+    Chrome { message: "".clone(), hints: [], console: Option.None, progress: Option.None }
+}

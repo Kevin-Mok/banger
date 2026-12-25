@@ -281,6 +281,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
     rt.set_theme(tui.Theme {})
     let page = if mut_rows >= 3u16 { (mut_rows - 2u16).to_u64() } else { 1u64 }
     app_page(mut a, page)
+    app_pager_page(mut a, mut_rows)
     a.dirty = true
     let wake = terminal.WakeChannel.open()
     let scratch: [u8; 4096] = [0; 4096]
@@ -315,7 +316,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         if rt.is_dirty() {
             let now = h.now()
             let chrome = app_chrome(a)
-            rt.paint_with_canvas(now, { mut v => draw(a.browser, a.preview, chrome, mut v) }, { _, _, mut _ => () })
+            rt.paint_with_canvas(now, { mut v => app_draw(a, chrome, mut v) }, { _, _, mut _ => () })
             let _ = rt.commit()
             if !rt.flush(mut h) {
                 code = 1i32
@@ -343,6 +344,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
             shown = 0u32
             let p2 = if mut_rows >= 3u16 { (mut_rows - 2u16).to_u64() } else { 1u64 }
             app_page(mut a, p2)
+            app_pager_page(mut a, mut_rows)
         }
         events.clear()
         rt.step_bytes(b"", h.now(), mut events)

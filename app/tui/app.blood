@@ -22,6 +22,11 @@ pub struct App {
     pub question: str = ""
     pub keys: bangercore.KeyMap
     pub console_keys: bangercore.KeyMap
+    /// The pager overlay, its own context binds, and the rows it can show.
+    pub pager: Option<Pager> = .None
+    pub pager_keys: bangercore.KeyMap
+    pub pager_buf: bangercore.KeyBuffer = .{}
+    pub pager_page: u64 = 1u64
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -91,6 +96,7 @@ pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config
     }
     let keys = app_keys_from(cfg.binds.view_of(), .Browser)
     let console_keys = app_keys_from(cfg.binds.view_of(), .Console)
+    let pager_keys = app_keys_from(cfg.binds.view_of(), .Pager)
     let a = App {
         arrived: path.clone()
         browser: bangercore.Browser.new(path, move opts)
@@ -100,6 +106,7 @@ pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config
         editor: editor.clone()
         keys: move keys
         console_keys: move console_keys
+        pager_keys: move pager_keys
         buf: bangercore.KeyBuffer {}
         console_buf: bangercore.KeyBuffer {}
     }
@@ -131,6 +138,7 @@ pub fn app_arrived(mut a: App) -> Option<str> {
 pub fn app_reload(mut a: App, move cfg: bangercore.Config) {
     a.keys = app_keys_from(cfg.binds.view_of(), .Browser)
     a.console_keys = app_keys_from(cfg.binds.view_of(), .Console)
+    a.pager_keys = app_keys_from(cfg.binds.view_of(), .Pager)
     a.config = move cfg
     a.dirty = true
 }
@@ -153,6 +161,66 @@ pub fn app_start(mut a: App) -> Vec<bangercore.Effect> {
 /// Sets the visible row count used for page moves.
 pub fn app_page(mut a: App, page: u64) {
     a.page = if page == 0u64 { 1u64 } else { page }
+}
+
+/// The pager owns the whole screen: its title takes one row, so its page is one row shorter.
+pub fn app_pager_page(mut a: App, rows: u16) {
+    a.pager_page = if rows > 1u16 { (rows - 1u16).to_u64() } else { 1u64 }
+}
+
+/// The pager overlay, if one is open.
+pub fn app_pager(a: App) -> Option<Pager> {
+    match a.pager {
+        .Some(p) => .Some(p.clone()),
+        .None => .None,
+    }
+}
+
+/// The body the app draws: one overlay at a time, otherwise the browser.
+pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
+    match a.pager {
+        .Some(p) => draw_pager(p, mut v),
+        .None => draw(a.browser, a.preview, c, mut v),
+    }
+}
+
+/// One plain line per line of pager text. A tool's output is data, so it reaches the screen
+/// through `text_untrusted`.
+fn app_pager_lines(text: str) -> Vec<Vec<bangercore.Span>> {
+    let lines: Vec<Vec<bangercore.Span>> = Vec.new()
+    for line in text.lines() {
+        let spans: Vec<bangercore.Span> = Vec.new()
+        spans.push(bangercore.Span { text: line.clone() })
+        lines.push(spans)
+    }
+    lines
+}
+
+/// A key while the pager is open: the pager context binds scroll it, and q or Escape close it.
+fn app_pager_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let p = match std.mem.take(mut a.pager) {
+        .Some(p) => p,
+        .None => return [bangercore.Effect.Redraw],
+    }
+    let plain = app_plain(k)
+    if plain.code == terminal.KEY_ESCAPE || plain.code == 113u32 {
+        a.dirty = true
+        return [bangercore.Effect.Redraw]
+    }
+    let step = bangercore.KeyMap.feed(a.pager_keys, mut a.pager_buf, plain)
+    match step {
+        bangercore.Step.Run { command, .. } => {
+            if command == "quit" || Pager.apply(mut p, command, a.pager_page) {
+                a.pager_buf = bangercore.KeyBuffer {}
+            } else {
+                a.pager = .Some(p)
+            }
+        },
+        bangercore.Step.Miss => { a.pager = .Some(p) },
+        bangercore.Step.Pending => { a.pager = .Some(p) },
+    }
+    a.dirty = true
+    [bangercore.Effect.Redraw]
 }
 
 /// Stores a newly requested preview's number. Answers for older numbers are dropped.
@@ -396,6 +464,9 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     if a.console is .Some(_) {
         return app_console_key(mut a, k)
     }
+    if a.pager is .Some(_) {
+        return app_pager_key(mut a, k)
+    }
     a.message = ""
     a.bad = false
     let step = bangercore.KeyMap.feed(a.keys, mut a.buf, app_plain(k))
@@ -580,8 +651,9 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             a.dirty = true
             .None
         },
-        bangercore.Effect.Pager { .. } => {
-            a.message = "not wired yet: pager"
+        bangercore.Effect.Pager { title, text } => {
+            a.pager = .Some(Pager { title: title.clone(), lines: app_pager_lines(text), top: 0u64, left: 0u64 })
+            a.pager_buf = bangercore.KeyBuffer {}
             a.dirty = true
             .None
         },

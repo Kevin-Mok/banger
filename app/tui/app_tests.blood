@@ -461,3 +461,56 @@ test "Escape closes a picker without running anything" {
     assert !a2.choices_open
     assert effects.contains(bangercore.Effect.Redraw)
 }
+
+test "typing a scout line moves the cursor as you type" {
+    let a = app_test_loaded([app_test_file("a.txt"), app_test_file("b.txt"), app_test_file("c.txt")], 0u64)
+    a.console = .Some(bangercore.Console { text: "scout -t b", cursor: 10u64 })
+    let r = app_scout_live(mut a)
+    match r {
+        .Some(res) => assert res.found == 1u64,
+        .None => assert false,
+    }
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+}
+
+test "a filter keeps only the scouts matches through scout_matches" {
+    let a = app_test_loaded([app_test_file("a.txt"), app_test_file("b.md"), app_test_file("c.txt")], 2u64)
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "scout", rest: "-f txt" } })
+    assert a.filter is .Some(_)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: [app_test_file("a.txt"), app_test_file("b.md"), app_test_file("c.txt")], cursor: 2u64, loaded: true } })
+    match a.browser.columns.get_view("/home/u/p") {
+        .Some(col) => {
+            assert col.entries.len() == 2u64
+            assert col.entries[0u64].name == "a.txt" && col.entries[1u64].name == "c.txt"
+            assert col.cursor == 1u64
+        }
+        .None => assert false,
+    }
+}
+
+test "a plain search leaves an existing filter alone" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "scout", rest: "-f txt" } })
+    let before = a.filter.clone()
+    a.console = .Some(bangercore.Console { text: "scout b", cursor: 7u64 })
+    let _ = app_scout_live(mut a)
+    assert a.filter == before
+}
+
+test "a permanent scout with no pattern clears the filter" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "scout", rest: "-f txt" } })
+    assert a.filter is .Some(_)
+    a.console = .Some(bangercore.Console { text: "scout -p", cursor: 8u64 })
+    let _ = app_scout_live(mut a)
+    assert a.filter is .None
+}
+
+test "the find alias expands to scout before the line is parsed" {
+    let a = app_test_loaded([app_test_file("a.txt"), app_test_file("b.txt")], 0u64)
+    a.config.aliases.insert("find", "scout")
+    a.console = .Some(bangercore.Console { text: "find b", cursor: 6u64 })
+    let r = app_scout_live(mut a)
+    assert r is .Some(_)
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+}

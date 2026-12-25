@@ -33,6 +33,8 @@ pub struct App {
     pub choices_open: bool = false
     pub choices_app: bool = false
     pub choices_index: u64 = 0
+    /// The live scout filter applied to the open folder, if any.
+    pub filter: Option<bangercore.Scout> = .None
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -586,6 +588,7 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     }
     if keep {
         a.console = .Some(con)
+        let _ = app_scout_live(mut a)
     } else {
         a.console = .None
     }
@@ -694,6 +697,7 @@ pub fn app_loaded(mut a: App, move r: bangercore.Loaded) {
         },
         bangercore.Loaded.Near { .. } => {},
         bangercore.Loaded.Folder { column } => {
+            let column = app_filter_column(mut a, move column)
             let path = column.path.clone()
             let was_dir = a.request_dir && path == a.requested
             if was_dir {
@@ -815,10 +819,105 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
         app_possible_programs(mut a)
         return .None
     }
+    if name == "scout" || name == "find" || name == "filter" {
+        let s = bangercore.parse_scout(c.rest.clone())
+        if name == "filter" { s.permanent = true }
+        let r = bangercore.run_scout(mut a.browser, s.clone(), true)
+        app_scout_result(mut a, s, r.clone())
+        let effect = app_scout_open(mut a, r.clone())
+        if r.close { a.console = .None }
+        a.dirty = true
+        return effect
+    }
     a.message = "not wired yet: ${name}"
     a.bad = false
     a.dirty = true
     .None
+}
+
+/// The scout in a console line, whether it was typed as `scout` or its `find` alias.
+fn app_scout_of(a: App, line: str) -> Option<bangercore.Scout> {
+    let cmds = bangercore.parse_commands(line, a.config.aliases)
+    for c in cmds {
+        if c.name == "scout" || c.name == "find" || c.name == "filter" {
+            return .Some(bangercore.parse_scout(c.rest))
+        }
+    }
+    .None
+}
+
+/// Applies a scout result: a pattern becomes the filter, and only a scout that asked to
+/// filter may clear one. The folder reloads so `scout_matches` does the filtering.
+fn app_scout_result(mut a: App, s: bangercore.Scout, move r: bangercore.ScoutResult) {
+    match r.filter {
+        .Some(p) => {
+            let f = s.clone()
+            f.pattern = p
+            a.filter = .Some(f)
+            a.reload = .Some(a.browser.here())
+        },
+        .None => {
+            if s.filter || s.permanent {
+                a.filter = .None
+                a.reload = .Some(a.browser.here())
+            }
+        },
+    }
+    a.dirty = true
+}
+
+/// While the console holds a scout or `find` line, runs it unentered after every key.
+pub fn app_scout_live(mut a: App) -> Option<bangercore.ScoutResult> {
+    let text = match a.console {
+        .Some(c) => c.text.clone(),
+        .None => return .None,
+    }
+    match app_scout_of(a, text) {
+        .Some(s) => {
+            let r = bangercore.run_scout(mut a.browser, s.clone(), false)
+            app_scout_result(mut a, s, r.clone())
+            .Some(r)
+        }
+        .None => .None,
+    }
+}
+
+/// Filters one loaded column with the live scout, keeping the cursor on the same name.
+fn app_filter_column(mut a: App, move c: bangercore.Column) -> bangercore.Column {
+    let s = match a.filter.clone() {
+        .Some(s) => s.clone(),
+        .None => return c,
+    }
+    let names: Vec<str> = Vec.new()
+    for i in 0..c.entries.len() { names.push(c.entries[i].name.clone()) }
+    let hits = bangercore.scout_matches(s, names)
+    let entries: Vec<bangercore.Entry> = Vec.new()
+    let at = c.cursor
+    let cursor: u64 = 0
+    for i in 0..c.entries.len() {
+        if hits[i] {
+            if i == at { cursor = entries.len() }
+            entries.push(c.entries[i].clone())
+        }
+    }
+    if !entries.is_empty() && cursor >= entries.len() { cursor = entries.len() - 1u64 }
+    bangercore.Column { path: c.path.clone(), entries: entries, cursor: cursor, top: 0u64, loaded: c.loaded, error: c.error.clone() }
+}
+
+/// Opens the selected path after a scout asked to.
+fn app_scout_open(mut a: App, r: bangercore.ScoutResult) -> Option<bangercore.Effect> {
+    if !r.open { return .None }
+    let path = app_selected_path(a)
+    if path.is_empty() { return .None }
+    let dir = match a.browser.selected() {
+        .Some(e) => e.is_dir(),
+        .None => false,
+    }
+    if dir {
+        bangercore.Browser.go(mut a.browser, path.clone())
+        return .Some(bangercore.Effect.Load { path: path })
+    }
+    .Some(bangercore.Effect.Open { paths: [path], app: "" })
 }
 
 /// A program to start in the open folder. `alone` ones never use this terminal, so the screen stays.

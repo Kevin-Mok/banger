@@ -1,11 +1,9 @@
-/// Loads previews in the background and drops answers for old selections.
+/// Loads folders and previews in the background and drops answers for old selections.
+/// The card `preview-loader` in the plan holds the full contract.
 namespace rbcore
 
-pub struct Loader { priv next: u64 = 0 }
-
-pub fn Loader.new() -> Loader { Loader {} }
-
-/// Returns this request's number. Later requests make earlier ones stale.
-pub fn Loader.request(mut _l: Loader, _path: str, _cols: u16, _rows: u16) -> u64 { 0 }
-
-pub fn Loader.poll(mut _l: Loader) -> Vec<(u64, str, Preview)> { [] }
+pub enum Loaded {
+    Shown { id: u64, path: str, preview: Preview }
+    Near { path: str, preview: Preview }
+    Folder { column: Column }
+}

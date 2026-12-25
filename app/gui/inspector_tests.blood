@@ -1,0 +1,191 @@
+namespace rbgui
+
+/// What one headless inspector frame is drawn from.
+priv struct inspector_test_Case {
+    e: Option<rbcore.Entry>
+    p: rbcore.Preview
+    image: Option<ui.ImageId>
+}
+
+priv fn inspector_test_draw(c: inspector_test_Case, mut v: ui.View<Msg>) {
+    inspector(c.e.clone(), c.p.clone(), c.image, mut v)
+}
+
+/// Whether two sizes agree to a thousandth of a point.
+priv fn inspector_test_near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.001
+}
+
+/// Steps one inspector frame at `vw`x`vh` with no window and returns the scene.
+priv fn inspector_test_frame(e: Option<rbcore.Entry>, p: rbcore.Preview, image: Option<ui.ImageId>, vw: f32, vh: f32) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64u64, vw, vh)
+    let shell = ui.FakeShell {}
+    let case = inspector_test_Case { e: e.clone(), p: p.clone(), image: image }
+    let _ = w.step_with(case, mut shell, ui.OutlineText {}, inspector_test_draw)
+    w
+}
+
+/// The presented box of a node keyed under the inspector column, if it laid out.
+priv fn inspector_test_node(w: ui.Scene<Msg>, key: str) -> Option<ui.Rect> {
+    w.rect_of(ui.key("inspector").child(key))
+}
+
+/// `n` text preview lines of one span each.
+priv fn inspector_test_lines(n: u64) -> Vec<Vec<rbcore.Span>> {
+    let lines: Vec<Vec<rbcore.Span>> = []
+    for i in 0..n {
+        let line: Vec<rbcore.Span> = []
+        line.push(rbcore.Span { text: "line ${i}" })
+        lines.push(line)
+    }
+    lines
+}
+
+test "permissions print as rwx triples" {
+    assert inspector_perm(493) == "rwxr-xr-x"
+    assert inspector_perm(384) == "rw-------"
+    assert inspector_perm(0) == "---------"
+    assert inspector_perm(511) == "rwxrwxrwx"
+    assert inspector_perm(420) == "rw-r--r--"
+}
+
+test "the image fits the panel and never scales above its own size" {
+    let a = inspector_fit(800, 400, 400.0, 900.0)
+    assert a.w == 400.0 && a.h == 200.0
+    let b = inspector_fit(100, 50, 400.0, 900.0)
+    assert b.w == 100.0 && b.h == 50.0
+    let c = inspector_fit(200, 1000, 400.0, 300.0)
+    assert inspector_test_near(c.w, 60.0) && c.h == 300.0
+    let d = inspector_fit(0, 0, 400.0, 300.0)
+    assert d.w == 0.0 && d.h == 0.0
+    let e = inspector_fit(100, 50, 0.0, 300.0)
+    assert e.w == 0.0 && e.h == 0.0
+}
+
+test "modified time prints as UTC date and minute" {
+    assert inspector_date(0) == "1970-01-01 00:00"
+    assert inspector_date(1700000000000000000) == "2023-11-14 22:13"
+    assert inspector_date(-1000000000) == "1969-12-31 23:59"
+}
+
+test "text lines shown are limited by panel height and 500" {
+    assert inspector_shown_lines(3, 1000.0) == 3
+    assert inspector_shown_lines(600, 100000.0) == 500
+    assert inspector_shown_lines(600, 56.0) == 3
+    assert inspector_shown_lines(600, 0.0) == 0
+    assert inspector_shown_lines(600, -28.0) == 0
+}
+
+test "span colour: 0 is the theme text, otherwise the packed RGB" {
+    assert inspector_span_color(0) == TEXT
+    assert inspector_span_color(0x01ff8800) == 0xff8800
+    assert inspector_span_color(0x01FF8800) == 0xff8800
+}
+
+test "folder size counts items, file size uses human_size" {
+    let one = rbcore.Entry { name: "a", kind: .Dir, size: 1 }
+    assert inspector_size_text(one) == "1 item"
+    let many = rbcore.Entry { name: "b", kind: .Dir, size: 3 }
+    assert inspector_size_text(many) == "3 items"
+    let file = rbcore.Entry { name: "c", kind: .File, size: 131 }
+    assert inspector_size_text(file) == rbcore.human_size(131)
+}
+
+test "text from disk loses control and bidi characters" {
+    assert inspector_clean("plain name.txt") == "plain name.txt"
+    assert inspector_clean("a\tb\nc") == "abc"
+    assert inspector_clean("\u{1b}[31mred") == "[31mred"
+    assert inspector_clean("x\u{202e}y\u{2066}z") == "xyz"
+    assert inspector_clean("Caf\u{00e9}") == "Caf\u{00e9}"
+}
+
+test "an image placeholder takes the image's box until the texture arrives" {
+    let placeholder = inspector_test_frame(
+        .Some(rbcore.Entry { name: "a.png", kind: .File, size: 10 }),
+        .Image { png: "/tmp/a.png", width: 800, height: 400 },
+        .None,
+        400.0,
+        600.0,
+    )
+    let .Some(empty) = inspector_test_node(placeholder, "preview") else { assert false; return }
+    assert empty.w == 400.0 && empty.h == 200.0
+
+    let loaded = inspector_test_frame(
+        .Some(rbcore.Entry { name: "a.png", kind: .File, size: 10 }),
+        .Image { png: "/tmp/a.png", width: 800, height: 400 },
+        .Some(ui.ImageId { raw: 1u32 }),
+        400.0,
+        600.0,
+    )
+    let .Some(real) = inspector_test_node(loaded, "preview") else { assert false; return }
+    assert real.w == empty.w && real.h == empty.h
+}
+
+test "a text preview lays out only the visible lines and notes a cut" {
+    let cut = inspector_test_frame(
+        .Some(rbcore.Entry { name: "long.txt", kind: .File, size: 900 }),
+        .Text { lines: inspector_test_lines(200), truncated: true },
+        .None,
+        400.0,
+        600.0,
+    )
+    assert inspector_test_node(cut, "line0").is_some()
+    assert inspector_test_node(cut, "line20").is_none()
+    assert inspector_test_node(cut, "cut").is_some()
+
+    let whole = inspector_test_frame(
+        .Some(rbcore.Entry { name: "long.txt", kind: .File, size: 900 }),
+        .Text { lines: inspector_test_lines(200), truncated: false },
+        .None,
+        400.0,
+        600.0,
+    )
+    assert inspector_test_node(whole, "cut").is_none()
+}
+
+test "no entry shows the empty state and an entry shows its details" {
+    let nothing = inspector_test_frame(.None, .Empty, .None, 400.0, 600.0)
+    assert inspector_test_node(nothing, "empty").is_some()
+    assert inspector_test_node(nothing, "name").is_none()
+
+    let message = inspector_test_frame(
+        .Some(rbcore.Entry { name: "notes.bin", kind: .File, size: 12, mode: 420 }),
+        .Message { text: "binary file" },
+        .None,
+        400.0,
+        600.0,
+    )
+    assert inspector_test_node(message, "message").is_some()
+    assert inspector_test_node(message, "name").is_some()
+    assert inspector_test_node(message, "kind").is_some()
+    assert inspector_test_node(message, "size").is_some()
+    assert inspector_test_node(message, "modified").is_some()
+    assert inspector_test_node(message, "perms").is_some()
+}
+
+test "a folder preview lists its entries and an empty preview still shows details" {
+    let entries: Vec<rbcore.Entry> = [
+        rbcore.Entry { name: "one", kind: .File },
+        rbcore.Entry { name: "two", kind: .File },
+    ]
+    let folder = inspector_test_frame(
+        .Some(rbcore.Entry { name: "dir", kind: .Dir, size: 2 }),
+        .Dir { entries: entries },
+        .None,
+        400.0,
+        600.0,
+    )
+    assert inspector_test_node(folder, "dir0").is_some()
+    assert inspector_test_node(folder, "dir1").is_some()
+    assert inspector_test_node(folder, "size").is_some()
+
+    let plain = inspector_test_frame(
+        .Some(rbcore.Entry { name: "raw", kind: .Other }),
+        .Empty,
+        .None,
+        400.0,
+        600.0,
+    )
+    assert inspector_test_node(plain, "name").is_some()
+    assert inspector_test_node(plain, "kind").is_some()
+}

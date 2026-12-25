@@ -1,4 +1,195 @@
 /// The preview and details on the right.
 namespace rbgui
 
-pub fn inspector(_e: Option<rbcore.Entry>, _p: rbcore.Preview, _image: Option<ui.ImageId>, mut v: ui.View<Msg>) { v.label("") }
+/// Draws the preview, then the entry's name, kind, size, modified date and permissions.
+/// `e` carries no path, so the panel shows the name; the caller knows the folder.
+pub fn inspector(e: Option<rbcore.Entry>, p: rbcore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>) {
+    v.col("inspector", ui.Box { gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
+        match e {
+            .None => v.text("empty", "Nothing selected", inspector_muted(mut v))
+            .Some(entry) => {
+                let panel_h = v.vp().h - inspector_details_h()
+                match p {
+                    .Empty => {}
+                    .Message { text } => v.text("message", inspector_clean(text), inspector_body(mut v))
+                    .Text { lines, truncated } => {
+                        let n = inspector_shown_lines(lines.len(), panel_h)
+                        for i in 0..n {
+                            v.row("line${i}", ui.Box {}) { mut v =>
+                                for s in lines[i] {
+                                    v.label_styled(inspector_clean(s.text), inspector_span_style(mut v, s))
+                                }
+                            }
+                        }
+                        if truncated {
+                            v.text("cut", "Preview cut short", inspector_muted(mut v))
+                        }
+                    }
+                    .Image { png, width, height } => {
+                        let size = inspector_fit(width, height, v.vp().w, panel_h)
+                        match image {
+                            .Some(id) => v.image("preview", size, id)
+                            .None => v.rect("preview", ui.Box {
+                                w: ui.Sizing.fixed(size.w),
+                                h: ui.Sizing.fixed(size.h),
+                                style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RAISED, 1.0)), radius: RADIUS }),
+                            })
+                        }
+                    }
+                    .Dir { entries } => {
+                        let n = inspector_shown_lines(entries.len(), panel_h)
+                        for i in 0..n {
+                            v.text("dir${i}", inspector_clean(entries[i].name), inspector_body(mut v))
+                        }
+                    }
+                }
+                v.text("name", inspector_clean(entry.name), v.style(ui.Style { font: ui.Font { face: ui.FACE_BOLD } }))
+                v.text("kind", inspector_kind_label(entry.kind), inspector_muted(mut v))
+                v.text("size", inspector_size_text(entry), inspector_muted(mut v))
+                v.text("modified", "Modified ${inspector_date(entry.mtime_ns)}", inspector_muted(mut v))
+                v.text("perms", "Permissions ${inspector_perm(entry.mode)}", inspector_muted(mut v))
+            }
+        }
+    }
+}
+
+/// Height the five detail lines take, so the preview never lays out under them.
+priv fn inspector_details_h() -> f32 {
+    5.0 * (ROW_H + GAP)
+}
+
+priv fn inspector_muted<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)) })
+}
+
+priv fn inspector_body<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)) })
+}
+
+/// Style for one span. `ui` has no italic face, so italic is ignored.
+priv fn inspector_span_style<Msg>(mut v: ui.View<Msg>, s: rbcore.Span) -> ui.StyleId {
+    let face = if s.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    v.style(ui.Style { color: .Some(ui.Color.from_rgb(inspector_span_color(s.fg), 1.0)), font: ui.Font { face: face } })
+}
+
+/// The span colour, or the theme text colour when the span has none.
+priv fn inspector_span_color(fg: u32) -> u32 {
+    if fg == 0 { TEXT } else { fg & 0xffffff }
+}
+
+/// Size of an image scaled to the panel: keeps its proportions and never scales above itself.
+priv fn inspector_fit(w: u32, h: u32, max_w: f32, max_h: f32) -> ui.Size {
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    if fw <= 0.0 || fh <= 0.0 || max_w <= 0.0 || max_h <= 0.0 {
+        return ui.Size { w: 0.0, h: 0.0 }
+    }
+    let sw = max_w / fw
+    let sh = max_h / fh
+    if sw >= 1.0 && sh >= 1.0 { return ui.Size { w: fw, h: fh } }
+    if sw <= sh {
+        ui.Size { w: max_w, h: fh * sw }
+    } else {
+        ui.Size { w: fw * sh, h: max_h }
+    }
+}
+
+/// How many preview lines fit the panel, at most 500.
+/// shortcut: one ROW_H per line, real line height differs, measure text when it matters.
+priv fn inspector_shown_lines(total: u64, panel_h: f32) -> u64 {
+    if panel_h <= 0.0 { return 0u64 }
+    let rows = (panel_h / ROW_H).to_u64() + 1u64
+    std.num.min(std.num.min(total, rows), 500u64)
+}
+
+priv fn inspector_kind_label(k: rbcore.Kind) -> str {
+    match k {
+        .File => "File"
+        .Dir => "Folder"
+        .LinkFile => "Link to file"
+        .LinkDir => "Link to folder"
+        .LinkBroken => "Broken link"
+        .Other => "Other"
+    }
+}
+
+/// Folder size is an item count, file size is bytes.
+priv fn inspector_size_text(e: rbcore.Entry) -> str {
+    if e.is_dir() {
+        if e.size == 1 { "1 item" } else { "${e.size} items" }
+    } else {
+        rbcore.human_size(e.size)
+    }
+}
+
+/// `rwxr-xr-x` from the low nine permission bits.
+priv fn inspector_perm(mode: u16) -> str {
+    let ur = inspector_bit(mode, 256, "r")
+    let uw = inspector_bit(mode, 128, "w")
+    let ux = inspector_bit(mode, 64, "x")
+    let gr = inspector_bit(mode, 32, "r")
+    let gw = inspector_bit(mode, 16, "w")
+    let gx = inspector_bit(mode, 8, "x")
+    let or = inspector_bit(mode, 4, "r")
+    let ow = inspector_bit(mode, 2, "w")
+    let ox = inspector_bit(mode, 1, "x")
+    "${ur}${uw}${ux}${gr}${gw}${gx}${or}${ow}${ox}"
+}
+
+priv fn inspector_bit(mode: u16, mask: u16, move ch: str) -> str {
+    if mode & mask != 0 { ch } else { "-" }
+}
+
+/// UTC `YYYY-MM-DD HH:MM` from nanoseconds since the Unix epoch.
+priv fn inspector_date(ns: i64) -> str {
+    let secs = if ns >= 0 { ns / 1000000000 } else { (ns - 999999999) / 1000000000 }
+    let days = if secs >= 0 { secs / 86400 } else { (secs - 86399) / 86400 }
+    let sod = secs - days * 86400
+    let (y, m, d) = inspector_civil(days)
+    "${y}-${inspector_pad2(m)}-${inspector_pad2(d)} ${inspector_pad2(sod / 3600)}:${inspector_pad2((sod % 3600) / 60)}"
+}
+
+priv fn inspector_pad2(n: i64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+/// Year, month, day for days since 1970-01-01 (Howard Hinnant's algorithm).
+priv fn inspector_civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
+    (y, m, d)
+}
+
+/// Text straight from disk with C0/C1 controls, line/paragraph separators and bidi
+/// overrides/isolates removed, so a hostile name cannot reorder or break the panel.
+priv fn inspector_clean(s: str) -> str {
+    let n = s.len()
+    let out: str = ""
+    let at: u64 = 0u64
+    while at < n {
+        let d = std.text.decode_char(s, at)
+        if d.len == 0u64 { break }
+        if inspector_clean_scalar(d.c) { out.push_char(d.c) }
+        at += d.len
+    }
+    out
+}
+
+priv fn inspector_clean_scalar(cp: u32) -> bool {
+    if cp < 0x20u32 { return false }
+    if cp >= 0x7fu32 && cp < 0xa0u32 { return false }
+    if cp == 0x200bu32 || cp == 0x200cu32 || cp == 0x200du32 { return false }
+    if cp == 0x200eu32 || cp == 0x200fu32 || cp == 0xfeffu32 { return false }
+    if cp >= 0x202au32 && cp <= 0x202eu32 { return false }
+    if cp == 0x2028u32 || cp == 0x2029u32 { return false }
+    if cp >= 0x2060u32 && cp <= 0x2064u32 { return false }
+    if cp >= 0x2066u32 && cp <= 0x2069u32 { return false }
+    true
+}

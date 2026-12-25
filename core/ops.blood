@@ -26,16 +26,56 @@ priv fn conflict_candidate(path: str, k: u64) -> str {
     if k == 0 { "${path}_" } else { "${path}_${k - 1}" }
 }
 
+/// Whether anything stands at `path`, a broken symlink included. Decided with lstat, so links are never followed.
+priv fn lexists(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { let _ = std.sys.Fs.lstat(path)?; true } catch {
+        std.sys.IoError { kind, path: at } => match kind {
+            std.sys.IoKind.NotFound => false,
+            _ => fail std.sys.IoError { kind, path: at },
+        },
+    }
+}
+
 /// `target` if nothing is there, otherwise the first free conflict name.
 priv fn free_target(target: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(target)? {
+    if !lexists(target)? {
         target
     } else {
         loop (k: u64 = 0) {
             let c = conflict_candidate(target, k)
-            if !std.sys.Fs.exists(c)? { break c }
+            if !lexists(c)? { break c }
             continue(k + 1)
         }
+    }
+}
+
+/// The first free `.rb-copy-N` beside `dst`. Short, so a 255-byte name still fits. Never an existing name.
+priv fn free_temp(dst: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = try { std.path.parent(dst.clone())? } catch {
+        std.NotFound { .. } => fail std.sys.io(std.sys.IoKind.Invalid, dst),
+    }
+    loop (k: u64 = 0) {
+        let c = std.path.join(dir, ".rb-copy-${k}")
+        if !lexists(c.clone())? { break c }
+        continue(k + 1)
+    }
+}
+
+/// Creates a new empty file readable by its owner only, until the final mode is applied.
+priv fn create_private(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0x180u32)?
+}
+
+/// Creates a new folder readable by its owner only, until the final mode is applied.
+priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(path, 0x1C0u32)?
+}
+
+/// A cross-device rename (`EXDEV`) is the only failure that means "copy instead".
+priv fn is_cross_device(kind: std.sys.IoKind) -> bool {
+    match kind {
+        std.sys.IoKind.Other { code } => code == std.os.EXDEV,
+        _ => false,
     }
 }
 
@@ -53,7 +93,7 @@ priv fn within(child: str, parent: str) -> bool needs { std.sys.Fs } fails { std
 
 /// Whether `a` and `b` are the same file once symlinks are resolved. A missing `b` is not the same.
 priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(b)? { false } else { std.sys.Fs.resolve(a)? == std.sys.Fs.resolve(b)? }
+    if !lexists(b)? { false } else { std.sys.Fs.resolve(a)? == std.sys.Fs.resolve(b)? }
 }
 
 priv fn paste(sources: Vec<str>, into: str, cut: bool, overwrite: bool, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -66,11 +106,14 @@ priv fn paste(sources: Vec<str>, into: str, cut: bool, overwrite: bool, cancel: 
         if st.kind == std.sys.FileKind.Dir && within(into, src)? {
             fail std.sys.io(std.sys.IoKind.Invalid, src)
         }
-        if overwrite && std.sys.Fs.lstat(target)?.kind == std.sys.FileKind.Dir {
+        if overwrite && lexists(target)? && std.sys.Fs.lstat(target)?.kind == std.sys.FileKind.Dir {
             fail std.sys.io(std.sys.IoKind.IsDir, target)
         }
         if cut {
-            let renamed = try { std.sys.Fs.rename(src, target)?; true } catch { std.sys.IoError { .. } => false }
+            // Rename first. Only a cross-device rename falls back to copy-then-remove; any other error is reported.
+            let renamed = try { std.sys.Fs.rename(src, target)?; true } catch {
+                std.sys.IoError { kind, path: at } => if is_cross_device(kind) { false } else { fail std.sys.IoError { kind, path: at } },
+            }
             if !renamed { move_by_copy(src, target, cancel, report)? }
         } else {
             copy_entry(src, target, cancel, report)?
@@ -80,45 +123,77 @@ priv fn paste(sources: Vec<str>, into: str, cut: bool, overwrite: bool, cancel: 
     made
 }
 
-/// Copies `from` to `to`, then removes `from`. The source goes only after the copy has succeeded.
+/// Copies `from` to `to`, then removes `from`. The source goes only after the copy is synced and checked.
 priv fn move_by_copy(from: str, to: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    copy_entry(from, to, cancel, report)?
+    copy_entry(from.clone(), to.clone(), cancel, report)?
+    try { sync_path(to.clone())?; verify_copy(from.clone(), to.clone())? } catch {
+        std.sys.IoError { kind, path: at } => {
+            let _ = remove_quiet(to.clone())
+            fail std.sys.IoError { kind, path: at }
+        },
+    }
     remove_entry(from)?
 }
 
 priv fn copy_entry(src: str, dst: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let st = std.sys.Fs.lstat(src)?
+    let st = std.sys.Fs.lstat(src.clone())?
     match st.kind {
         .Symlink => {
             let target = std.sys.Fs.read_link(src)?
             std.sys.Fs.symlink(target, dst)?
         }
-        .Dir => copy_tree(src, dst, cancel, report)?,
-        .File => copy_file(src, dst, st.len, st.mode, cancel, report)?,
+        .Dir => {
+            copy_tree(src.clone(), dst.clone(), cancel, report)?
+            copy_attributes(src, dst)
+        }
+        .File => copy_file(src, dst, st.len, cancel, report)?,
         .Other => fail std.sys.io(std.sys.IoKind.Invalid, src),
     }
 }
 
 /// A new folder with its contents copied. Symlinks inside are copied as links and never followed.
 priv fn copy_tree(src: str, dst: str, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    std.sys.Fs.create_dir(dst)?
-    errdefer remove_quiet(dst)
+    make_private_dir(dst.clone())?
+    errdefer remove_quiet(dst.clone())
     for e in std.sys.Fs.list(src)? {
-        copy_entry(std.path.join(src, e.name), std.path.join(dst, e.name), cancel, report)?
+        copy_entry(std.path.join(src, e.name.clone()), std.path.join(dst, e.name), cancel, report)?
     }
 }
 
 /// A new file, written beside `dst` and renamed over it, so a failed copy never leaves a partial `dst`.
-priv fn copy_file(src: str, dst: str, total: u64, mode: u16, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let tmp = "${dst}.rb-tmp"
+priv fn copy_file(src: str, dst: str, total: u64, cancel: std.tasks.CancelToken, report: |Progress| -> ()) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     if cancel.is_cancelled() { fail std.sys.io(std.sys.IoKind.Other { code: 125 }, dst) }
-    let out = std.sys.Fs.open(tmp, std.sys.OpenHow.CreateNew)?
-    errdefer remove_quiet(tmp)
-    copy_bytes(src, move out, total, cancel, report, dst)?
-    if (std.sys.Fs.lstat(tmp)?.mode & 0x0FFFu16) != (mode & 0x0FFFu16) {
-        set_mode(tmp, mode & 0x0FFFu16)?
-    }
+    let tmp = free_temp(dst.clone())?
+    let out = create_private(tmp.clone())?
+    errdefer remove_quiet(tmp.clone())
+    copy_bytes(src.clone(), move out, total, cancel, report, dst)?
+    copy_attributes(src, tmp.clone())
     std.sys.Fs.rename(tmp, dst)?
+}
+
+/// Sets the mode and dates of `dst` from `src`. Its exit status is ignored: the content is already in place.
+priv fn copy_attributes(src: str, dst: str) -> () needs { std.sys.Process } {
+    run_argv(["cp", "-a", "--attributes-only", "-T", "--", src.clone(), dst.clone()]) ?? ()
+}
+
+/// `sync -f` on `path`, so the bytes reach the disk before the source is removed.
+priv fn sync_path(path: str) -> () needs { std.sys.Process } fails { std.sys.IoError } {
+    run_argv(["sync", "-f", "--", path.clone()])?
+}
+
+/// Fails unless `dst` has the same kind, file sizes and entries as `src`, recursively.
+priv fn verify_copy(src: str, dst: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let a = std.sys.Fs.lstat(src.clone())?
+    let b = std.sys.Fs.lstat(dst.clone())?
+    let same = a.kind == b.kind && (a.kind != std.sys.FileKind.File || a.len == b.len)
+    if !same { fail std.sys.io(std.sys.IoKind.Invalid, dst) }
+    if a.kind == std.sys.FileKind.Dir {
+        let inside = std.sys.Fs.list(src.clone())?
+        if inside.len() != std.sys.Fs.list(dst.clone())?.len() { fail std.sys.io(std.sys.IoKind.Invalid, dst) }
+        for e in inside {
+            verify_copy(std.path.join(src, e.name.clone()), std.path.join(dst, e.name))?
+        }
+    }
 }
 
 /// Streams `src` into `out`, closing `out` before it returns. Fails if the byte count differs from `total`.
@@ -174,7 +249,7 @@ priv fn make_links(sources: Vec<str>, into: str, hard: bool, relative: bool) -> 
 }
 
 priv fn rename_one(from: str, to: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(to)? { fail std.sys.io(std.sys.IoKind.Exists, to) }
+    if lexists(to.clone())? { fail std.sys.io(std.sys.IoKind.Exists, to) }
     std.sys.Fs.rename(from, to)?
     [to.clone()]
 }

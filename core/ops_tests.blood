@@ -487,3 +487,184 @@ test "a hard link shares the inode" {
         assert a.inode == b.inode && a.nlink == 2
     }
 }
+
+fn ops_test_count_temps(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(dir)? {
+        if e.name.starts_with(".rb-copy") { n = n + 1 }
+    }
+    n
+}
+
+fn ops_test_mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lstat(path)?.mode & 0x1FFu16
+}
+
+test "overwrite pastes into a target that does not exist yet" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_over_new")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.make_dir_all("$root/dst")?
+        put("$root/src/a.txt", "new")?
+        let made = run_op(Op.Paste { sources: ["$root/src/a.txt"], into: "$root/dst", cut: false, overwrite: true, append: false }, src.token(), quiet)?
+        assert made == ["$root/dst/a.txt"]
+        assert text_of("$root/dst/a.txt")? == "new"
+    }
+}
+
+test "a broken symlink is an existing target: without overwrite it is kept" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_broken")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.make_dir_all("$root/dst")?
+        put("$root/src/a.txt", "new")?
+        std.sys.Fs.symlink("$root/missing.txt", "$root/dst/a.txt")?
+        let made = run_op(Op.Paste { sources: ["$root/src/a.txt"], into: "$root/dst", cut: false, overwrite: false, append: false }, src.token(), quiet)?
+        assert made == ["$root/dst/a.txt_"]
+        assert std.sys.Fs.read_link("$root/dst/a.txt")? == "$root/missing.txt"
+        assert text_of("$root/dst/a.txt_")? == "new"
+    }
+}
+
+test "a copy keeps the mtime of a file and of a folder" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_mtime")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/src/d")?
+        std.sys.Fs.make_dir_all("$root/dst")?
+        put("$root/src/a.txt", "m")?
+        put("$root/src/d/f.txt", "f")?
+        run_argv(["touch", "-d", "@1000000000", "--", "$root/src/a.txt"])?
+        run_argv(["touch", "-d", "@1100000000", "--", "$root/src/d"])?
+        run_argv(["chmod", "750", "--", "$root/src/d"])?
+        let _ = run_op(Op.Paste { sources: ["$root/src/a.txt", "$root/src/d"], into: "$root/dst", cut: false, overwrite: false, append: false }, src.token(), quiet)?
+        assert std.sys.Fs.stat("$root/dst/a.txt")?.modified == std.sys.Fs.stat("$root/src/a.txt")?.modified
+        assert std.sys.Fs.stat("$root/dst/d")?.modified == std.sys.Fs.stat("$root/src/d")?.modified
+        assert ops_test_mode("$root/dst/d")? == 0x1E8u16
+    }
+}
+
+test "a 255-byte file name copies, because the temp name stays short" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_longname")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.make_dir_all("$root/dst")?
+        let name = ""
+        for _ in 0..255 { name.push("x") }
+        put("$root/src/$name", "long")?
+        let _ = run_op(Op.Paste { sources: ["$root/src/$name"], into: "$root/dst", cut: false, overwrite: false, append: false }, src.token(), quiet)?
+        assert text_of("$root/dst/$name")? == "long"
+        assert ops_test_count_temps("$root/dst")? == 0
+    }
+}
+
+test "a move that stops partway leaves finished files at the target and the rest at the source" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_partial")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/src")?
+        std.sys.Fs.make_dir_all("$root/dst/b.txt")?
+        put("$root/src/a.txt", "a")?
+        put("$root/src/b.txt", "b")?
+        put("$root/src/c.txt", "c")?
+        let failed = try {
+            let _ = run_op(Op.Paste { sources: ["$root/src/a.txt", "$root/src/b.txt", "$root/src/c.txt"], into: "$root/dst", cut: true, overwrite: true, append: false }, src.token(), quiet)?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed
+        assert text_of("$root/dst/a.txt")? == "a"
+        assert !std.sys.Fs.exists("$root/src/a.txt")?
+        assert text_of("$root/src/b.txt")? == "b"
+        assert text_of("$root/src/c.txt")? == "c"
+        assert std.sys.Fs.lstat("$root/dst/b.txt")?.kind.eq(std.sys.FileKind.Dir)
+        assert !std.sys.Fs.exists("$root/dst/c.txt")?
+        assert ops_test_count_temps("$root/dst")? == 0 && ops_test_count_temps("$root/src")? == 0
+    }
+}
+
+test "a move into a missing folder is reported and keeps the source" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_missing_dst")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        put("$root/a.txt", "a")?
+        let failed = try {
+            let _ = run_op(Op.Paste { sources: ["$root/a.txt"], into: "$root/missing", cut: true, overwrite: false, append: false }, src.token(), quiet)?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed
+        assert text_of("$root/a.txt")? == "a"
+    }
+}
+
+test "temp files are 0600 and new folders 0700 until the final attributes are applied" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_modes")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let fd = create_private("$root/p.txt")?
+        std.sys.Fs.close_quiet(move fd)
+        assert ops_test_mode("$root/p.txt")? == 0x180u16
+        make_private_dir("$root/q")?
+        assert ops_test_mode("$root/q")? == 0x1C0u16
+    }
+}
+
+test "the temp name is short, .rb-copy-N, and never reuses an existing name" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_temp_name")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/d")?
+        put("$root/d/.rb-copy-0", "taken")?
+        std.sys.Fs.make_dir_all("$root/d/.rb-copy-1")?
+        let first = free_temp("$root/d/out")?
+        assert first == "$root/d/.rb-copy-2"
+        assert text_of("$root/d/.rb-copy-0")? == "taken"
+        assert leaf(first).len() <= 11u64 && leaf(first).starts_with(".rb-copy-")
+    }
+}
+
+test "a move whose last step fails keeps the source and leaves no temp behind" {
+    provide { rbtest } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_ops_last_step")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/dst/a.txt")?
+        put("$root/a.txt", "a")?
+        let failed = try {
+            move_by_copy("$root/a.txt", "$root/dst/a.txt", src.token(), quiet)?
+            false
+        } catch { std.sys.IoError { .. } => true }
+        assert failed
+        assert text_of("$root/a.txt")? == "a"
+        assert std.sys.Fs.lstat("$root/dst/a.txt")?.kind.eq(std.sys.FileKind.Dir)
+        assert ops_test_count_temps("$root/dst")? == 0
+    }
+}

@@ -120,9 +120,11 @@ test "preview_area is empty at 70 by 24 and 20 by 5" {
 
 test "draw leaves the preview area blank for an image" {
     let app = screen(160, 45, browser([file("x.txt")], 0), rbcore.Preview.Image { png: "/tmp/x.png", width: 10, height: 10 })
-    let row = app.row(1)
-    assert row.len() >= 80
-    assert row[80..].trim() == ""
+    // Everything right of the current column's border belongs to the image, on every row it covers.
+    let first = app.row(1).split("|")
+    assert first.len() == 2 && first[0].contains("x.txt")
+    assert first[1].trim() == ""
+    for y in 2..44 { assert app.row(y).trim() == "" }
 }
 
 

@@ -72,22 +72,21 @@ pub fn history_text(lines: Vec<str>, max: u64) -> str {
 }
 
 /// Clipboard text for `path`, `name`, `dir` or `name_without_extension`, one a line. Names are
-/// data: quotes, spaces, newlines, a leading `-`, `%` and escape codes pass through untouched.
+/// data, and there is no final newline, which a shell would run on paste: quotes, spaces, newlines, a leading `-`, `%` and escape codes pass through untouched.
 pub fn yank_text(what: str, paths: Vec<str>) -> str {
     let out = ""
+    if what != "path" && what != "name" && what != "dir" && what != "name_without_extension" { return out }
     for i in 0..paths.len() {
+        if i > 0 { out.push("\n") }
         if what == "path" {
             out.push(paths[i].clone())
         } else if what == "name" {
             out.push(userdata_base_name(paths[i].clone()))
         } else if what == "dir" {
             out.push(userdata_parent_path(paths[i].clone()))
-        } else if what == "name_without_extension" {
-            out.push(userdata_stem(userdata_base_name(paths[i].clone())))
         } else {
-            continue
+            out.push(userdata_stem(userdata_base_name(paths[i].clone())))
         }
-        out.push("\n")
     }
     out
 }

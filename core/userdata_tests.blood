@@ -67,20 +67,20 @@ test "history_text never splits one command into two lines" {
 
 test "yank_text gives paths, names and folders" {
     let paths: Vec<str> = ["/d/a.txt", "/d/b"]
-    assert yank_text("path", paths) == "/d/a.txt\n/d/b\n"
-    assert yank_text("name", paths) == "a.txt\nb\n"
-    assert yank_text("dir", paths) == "/d\n/d\n"
+    assert yank_text("path", paths) == "/d/a.txt\n/d/b"
+    assert yank_text("name", paths) == "a.txt\nb"
+    assert yank_text("dir", paths) == "/d\n/d"
 }
 
 test "yank_text name_without_extension leaves dot files whole" {
     let paths: Vec<str> = ["/d/a.tar.gz", "/d/.hidden", "/d/noext", "/d/a."]
-    assert yank_text("name_without_extension", paths) == "a.tar\n.hidden\nnoext\na\n"
+    assert yank_text("name_without_extension", paths) == "a.tar\n.hidden\nnoext\na"
 }
 
 test "yank_text keeps hostile names verbatim" {
     let esc = userdata_test_escape()
     let paths: Vec<str> = ["/d/-rf", "/d/a b", "/d/\"q\"", "/d/%s", "/d/a\nb", "/d/$esc"]
-    assert yank_text("name", paths) == "-rf\na b\n\"q\"\n%s\na\nb\n$esc\n"
+    assert yank_text("name", paths) == "-rf\na b\n\"q\"\n%s\na\nb\n$esc"
 }
 
 test "yank_text with an unknown kind or no paths gives nothing" {
@@ -204,4 +204,14 @@ fn userdata_test_script(path: str, body: str) needs { std.sys.Fs } fails { std.s
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 493u32)?
     defer { std.sys.Fs.close(move fd) ?? () }
     std.sys.Fs.write_all(fd, std.bytes.of_str(body).view_of())?
+}
+
+test "a clipboard tool that stays in the background does not hold up the app" {
+    provide { std.sys.Host } {
+        let start = std.sys.Clock.now()
+        // Like xclip: takes the text, then a child keeps every open stream while it serves pastes.
+        let err = userdata_clipboard_run("sh", ["-c", "cat >/dev/null; sleep 4 &"], "x")
+        assert err is .None
+        assert std.sys.Clock.now() - start < 2_000_000_000
+    }
 }

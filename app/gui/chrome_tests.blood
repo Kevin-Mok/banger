@@ -119,6 +119,8 @@ test "top bar shows back, forward and every path part, and hides tabs for one ta
     for i in 0..parts.len() {
         assert sc.rect_of(ui.key("top").child("path").child("p${i}")).is_some()
     }
+    for label in ["/", "home/", "kevin/", "docs"] { assert chrome_test_has_text(sc.slab.v.decl, label) }
+    assert !chrome_test_has_text(sc.slab.v.decl, "Marked ${bangercore.human_size(0u64)}")
     assert sc.rect_of(ui.key("top").child("tabs").child("tab0")).is_none()
 }
 
@@ -133,9 +135,9 @@ test "back and forward send a history step only when they can go" {
     let open = chrome_test_App { can_back: true, can_forward: true }
     let sc2 = chrome_test_open(open, 1200.0, 600.0)
     chrome_test_click(mut sc2, mut open, ui.key("top").child("back"))
-    assert open.ran == "history -1"
+    assert open.ran == "history_go -1"
     chrome_test_click(mut sc2, mut open, ui.key("top").child("forward"))
-    assert open.ran == "history 1"
+    assert open.ran == "history_go 1"
 }
 
 test "each path part goes to the folder it names" {
@@ -160,13 +162,13 @@ test "a hostile folder name stays on one line and still goes to its real path" {
     assert a.went == "/tmp/$name"
 }
 
-test "two or more tabs show, and clicking one sends tab_switch" {
+test "two or more tabs show, and clicking one opens that tab" {
     let a = chrome_test_App { here: "/a", tabs: ["/a", "/b", "/c"] }
     let sc = chrome_test_open(a, 1200.0, 600.0)
     assert sc.rect_of(ui.key("top").child("tabs").child("tab0")).is_some()
     assert sc.rect_of(ui.key("top").child("tabs").child("tab2")).is_some()
     chrome_test_click(mut sc, mut a, ui.key("top").child("tabs").child("tab1"))
-    assert a.ran == "tab_switch 2"
+    assert a.ran == "tab_open 2"
 }
 
 test "the columns, list and grid buttons send the view they name" {

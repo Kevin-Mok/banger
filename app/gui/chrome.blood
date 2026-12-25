@@ -62,8 +62,8 @@ pub fn top_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>) {
         align: .Center
         style: bar
     }) { mut v =>
-        chrome_nav_button(s.can_back, "back", "Back", Msg.Run { command: "history -1" }, mut v)
-        chrome_nav_button(s.can_forward, "forward", "Forward", Msg.Run { command: "history 1" }, mut v)
+        chrome_nav_button(s.can_back, "back", "Back", Msg.Run { command: "history_go -1" }, mut v)
+        chrome_nav_button(s.can_forward, "forward", "Forward", Msg.Run { command: "history_go 1" }, mut v)
 
         let parts = chrome_path_parts(b.here())
         v.row("path", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
@@ -81,7 +81,7 @@ pub fn top_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>) {
                 for i in 0..b.tabs.len() {
                     let style = if i == b.tab { chrome_accent_style(mut v) } else { chrome_muted_style(mut v) }
                     let label = chrome_tab_label(b.tabs[i].path.clone(), i)
-                    v.button_styled("tab${i}", label, style, .Run { command: "tab_switch ${i + 1u64}" })
+                    v.button_styled("tab${i}", label, style, .Run { command: "tab_open ${i + 1u64}" })
                 }
             }
         }
@@ -128,7 +128,9 @@ pub fn bottom_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>) {
                     }
                     v.spacer("space", .Fill, .Hug)
                     v.text_box("count", chrome_count_text(chrome_item_count(b)), .Hug, .Hug, chrome_muted_style(mut v))
-                    v.text_box("marked", chrome_marked_text(chrome_marked_bytes(b)), .Hug, .Hug, chrome_muted_style(mut v))
+                    if !b.marked.is_empty() || b.visual.is_some() {
+                        v.text_box("marked", chrome_marked_text(chrome_marked_bytes(b)), .Hug, .Hug, chrome_muted_style(mut v))
+                    }
                     match s.free {
                         .Some(bytes) => v.text_box("free", chrome_free_text(bytes), .Hug, .Hug, chrome_muted_style(mut v))
                         .None => {}
@@ -151,9 +153,10 @@ fn chrome_path_parts(path: str) -> Vec<str> {
     out
 }
 
-/// How one crumb reads: `path` itself when it is the last, otherwise with a trailing slash.
+/// How one crumb reads: its own folder name, with a trailing slash unless it is the last.
 fn chrome_part_label(part: str, last: bool) -> str {
-    if last { part.clone() } else if part == "/" { "/" } else { "$part/" }
+    let name = chrome_basename(part)
+    if last || part == "/" { name } else { "$name/" }
 }
 
 /// The last name of a path, or `/` for the root.

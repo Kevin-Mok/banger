@@ -27,6 +27,12 @@ pub struct App {
     pub pager_keys: bangercore.KeyMap
     pub pager_buf: bangercore.KeyBuffer = .{}
     pub pager_page: u64 = 1u64
+    /// The picker: programs for `open_with`, or a `Pick` list. A digit or Enter runs one.
+    pub choices: Vec<bangercore.Choice> = []
+    pub choices_paths: Vec<str> = []
+    pub choices_open: bool = false
+    pub choices_app: bool = false
+    pub choices_index: u64 = 0
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -180,7 +186,13 @@ pub fn app_pager(a: App) -> Option<Pager> {
 pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
     match a.pager {
         .Some(p) => draw_pager(p, mut v),
-        .None => draw(a.browser, a.preview, c, mut v),
+        .None => {
+            if a.choices_open {
+                draw_choices(a.choices.clone(), mut v)
+            } else {
+                draw(a.browser, a.preview, c, mut v)
+            }
+        }
     }
 }
 
@@ -196,7 +208,133 @@ fn app_pager_lines(text: str) -> Vec<Vec<bangercore.Span>> {
     lines
 }
 
-/// A key while the pager is open: the pager context binds scroll it, and q or Escape close it.
+/// A child path without allocating the folder each time.
+fn app_path(dir: view str, name: view str) -> str {
+    if dir == "/" { "/${name}" } else { "${dir}/${name}" }
+}
+
+/// Opens the program list for the selection, like ranger's `draw_possible_programs`.
+fn app_possible_programs(mut a: App) {
+    let sel = a.browser.selection()
+    if sel.is_empty() {
+        a.message = "Nothing to open"
+        a.bad = true
+        a.dirty = true
+        return
+    }
+    let choices = bangercore.choose(a.rules, sel[0u64].clone(), "", a.open_context)
+    if choices.is_empty() {
+        a.message = "No program found for ${sel[0u64]}"
+        a.bad = true
+        a.dirty = true
+        return
+    }
+    a.choices = choices
+    a.choices_paths = sel
+    a.choices_open = true
+    a.choices_app = true
+    a.choices_index = 0u64
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+}
+
+/// A plain entry picker (`Effect.Pick`): only the open folder's names, or folders alone.
+fn app_pick(mut a: App, dirs_only: bool) {
+    let here = a.browser.here()
+    let rows: Vec<bangercore.Choice> = Vec.new()
+    let paths: Vec<str> = Vec.new()
+    match a.browser.columns.get_view(here.clone()) {
+        .Some(col) => {
+            for i in 0..col.entries.len() {
+                let e = col.entries[i]
+                if dirs_only && !e.is_dir() { continue }
+                let path = app_path(here, e.name)
+                rows.push(bangercore.Choice { command: path.clone(), label: e.name.clone(), flags: "" })
+                paths.push(path)
+            }
+        }
+        .None => {}
+    }
+    if rows.is_empty() {
+        a.message = "Nothing to pick"
+        a.bad = true
+        a.dirty = true
+        return
+    }
+    a.choices = rows
+    a.choices_paths = paths
+    a.choices_open = true
+    a.choices_app = false
+    a.choices_index = 0u64
+    a.message = ""
+    a.bad = false
+    a.dirty = true
+}
+
+/// Runs the choice at `index`, or closes the picker when it is out of range.
+fn app_choice_accept(mut a: App, index: u64) -> Vec<bangercore.Effect> {
+    if index >= a.choices.len() { return app_choice_cancel(mut a) }
+    let paths = a.choices_paths.clone()
+    let app = a.choices_app
+    let path = if paths.is_empty() { "" } else { paths[0u64].clone() }
+    a.choices_open = false
+    a.choices = []
+    a.choices_paths = []
+    a.choices_app = false
+    a.choices_index = 0u64
+    a.dirty = true
+    if app {
+        return [bangercore.Effect.Open { paths: paths, app: "${index}" }]
+    }
+    // A picked folder is entered; a picked file is opened the usual way.
+    let is_dir = false
+    if !path.is_empty() {
+        let here = a.browser.here()
+        match a.browser.columns.get_view(here) {
+            .Some(col) => {
+                for i in 0..col.entries.len() {
+                    if app_path(col.path, col.entries[i].name) == path {
+                        is_dir = col.entries[i].is_dir()
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    if is_dir {
+        bangercore.Browser.go(mut a.browser, path.clone())
+        return [bangercore.Effect.Load { path: path }]
+    }
+    [bangercore.Effect.Open { paths: [path], app: "" }]
+}
+
+fn app_choice_cancel(mut a: App) -> Vec<bangercore.Effect> {
+    a.choices_open = false
+    a.choices = []
+    a.choices_paths = []
+    a.choices_app = false
+    a.choices_index = 0u64
+    a.dirty = true
+    [bangercore.Effect.Redraw]
+}
+
+/// A key while a picker is open: a digit or Enter runs its choice, Escape cancels.
+fn app_choice_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let plain = app_plain(k)
+    if plain.code == terminal.KEY_ESCAPE || plain.code == 113u32 {
+        return app_choice_cancel(mut a)
+    }
+    if plain.code == terminal.KEY_ENTER {
+        return app_choice_accept(mut a, a.choices_index)
+    }
+    if plain.code >= 48u32 && plain.code <= 57u32 {
+        let index = (plain.code - 48u32).to_u64()
+        return app_choice_accept(mut a, index)
+    }
+    [bangercore.Effect.Redraw]
+}
+
 fn app_pager_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     let p = match std.mem.take(mut a.pager) {
         .Some(p) => p,
@@ -467,6 +605,9 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     if a.pager is .Some(_) {
         return app_pager_key(mut a, k)
     }
+    if a.choices_open {
+        return app_choice_key(mut a, k)
+    }
     a.message = ""
     a.bad = false
     let step = bangercore.KeyMap.feed(a.keys, mut a.buf, app_plain(k))
@@ -646,10 +787,7 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             .None
         },
         bangercore.Effect.App { command } => {
-            a.message = "not wired yet: ${command.name}"
-            a.bad = false
-            a.dirty = true
-            .None
+            app_app_command(mut a, command)
         },
         bangercore.Effect.Pager { title, text } => {
             a.pager = .Some(Pager { title: title.clone(), lines: app_pager_lines(text), top: 0u64, left: 0u64 })
@@ -657,9 +795,8 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             a.dirty = true
             .None
         },
-        bangercore.Effect.Pick { .. } => {
-            a.message = "not wired yet: pick"
-            a.dirty = true
+        bangercore.Effect.Pick { dirs_only } => {
+            app_pick(mut a, dirs_only)
             .None
         },
         bangercore.Effect.BulkRename { .. } => {
@@ -669,6 +806,19 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
         },
         other => .Some(other.clone()),
     }
+}
+
+/// A command only the app can run. The rest are added card by card.
+fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effect> {
+    let name = c.name.clone()
+    if name == "draw_possible_programs" {
+        app_possible_programs(mut a)
+        return .None
+    }
+    a.message = "not wired yet: ${name}"
+    a.bad = false
+    a.dirty = true
+    .None
 }
 
 /// A program to start in the open folder. `alone` ones never use this terminal, so the screen stays.

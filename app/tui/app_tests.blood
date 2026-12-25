@@ -426,3 +426,38 @@ test "q and Escape close the pager" {
 fn app_test_chrome() -> Chrome {
     Chrome { message: "".clone(), hints: [], console: Option.None, progress: Option.None }
 }
+
+test "open_with lists the rules and a digit runs that entry" {
+    let a = app_test_loaded([app_test_file("a.txt")], 0u64)
+    a.rules = bangercore.parse_rifle("ext txt = first \"$@\"\next txt = second \"$@\"")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "draw_possible_programs" } })
+    assert a.choices_open
+    assert a.choices.len() == 2u64
+    let app = tui.TestApp.new<Msg>(40u16, 5u16)
+    app.draw { mut v => app_draw(a, app_test_chrome(), mut v) }
+    assert app.contains("0: first")
+    assert app.contains("1: second")
+    let effects = app_key(mut a, app_test_key(49u32, 0u8))
+    assert !a.choices_open
+    assert effects == [bangercore.Effect.Open { paths: ["/home/u/p/a.txt"], app: "1" }]
+}
+
+test "a pick lists only folders when asked and Enter enters one" {
+    let a = app_test_loaded([app_test_dir("d"), app_test_file("a")], 0u64)
+    let _ = app_effect(mut a, bangercore.Effect.Pick { dirs_only: true })
+    assert a.choices_open && a.choices.len() == 1u64
+    let effects = app_key(mut a, app_test_key(terminal.KEY_ENTER, 0u8))
+    assert a.browser.here() == "/home/u/p/d"
+    assert effects == [bangercore.Effect.Load { path: "/home/u/p/d" }]
+}
+
+test "Escape closes a picker without running anything" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Pick { dirs_only: false })
+    assert !a.choices_open
+    let a2 = app_test_loaded([app_test_file("a")], 0u64)
+    let _ = app_effect(mut a2, bangercore.Effect.Pick { dirs_only: false })
+    let effects = app_key(mut a2, app_test_key(terminal.KEY_ESCAPE, 0u8))
+    assert !a2.choices_open
+    assert effects.contains(bangercore.Effect.Redraw)
+}

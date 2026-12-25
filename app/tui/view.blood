@@ -192,7 +192,7 @@ priv fn view_in_visual(start_at: Option<u64>, cursor: u64, idx: u64) -> bool {
     }
 }
 
-/// The left of the status line: a message, or else the selected file's details, then progress and hints.
+/// The left of the status line: a message, or else the selected file's details, then progress.
 priv fn view_status(b: bangercore.Browser, c: Chrome) -> str {
     let out = std.text.with_capacity(160u64)
     if b.visual is .Some(_) { out.push("-- VISUAL -- ") }
@@ -215,12 +215,6 @@ priv fn view_status(b: bangercore.Browser, c: Chrome) -> str {
         }
         .None => ()
     }
-    for hint in c.hints {
-        out.push("  ")
-        out.push(hint.0)
-        out.push(":")
-        out.push(hint.1)
-    }
     out
 }
 
@@ -235,7 +229,7 @@ priv fn view_place(b: bangercore.Browser) -> str {
 }
 
 /// The console line. The character the next key goes before is drawn in reverse.
-priv fn view_console(mut v: tui.View<Msg>, con: bangercore.Console) {
+fn view_console(mut v: tui.View<Msg>, con: bangercore.Console) {
     let n = con.text.len()
     if terminal.has_term_hazard(con.text) || con.cursor > n {
         v.text_untrusted(":${con.text}", width: .Fill, height: .fixed(1), cut: .Right)

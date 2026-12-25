@@ -1122,3 +1122,14 @@ test "tab_open ends visual mode before it switches" {
     assert b.tab == 0u64
     assert b.visual.is_none()
 }
+
+test "a bookmark or tag bind gets the pressed key" {
+    let b = Browser.new("/t", ListOptions {})
+    b.put_column(Column { path: "/t", entries: [Entry { name: "f", kind: .File }], loaded: true })
+    let m = dispatch_test_macros("/t")
+    m.any = "x"
+    let marks = dispatch(mut b, dispatch_test_cmd("set_bookmark", "%any".clone()), m, 10u64)
+    assert marks == [Effect.App { command: dispatch_test_cmd("set_bookmark", "x".clone()) }]
+    let _ = dispatch(mut b, dispatch_test_cmd("tag_toggle", "tag=%any".clone()), m, 10u64)
+    assert b.tagged.lookup("/t/f") == .Some("x")
+}

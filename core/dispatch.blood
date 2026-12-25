@@ -522,6 +522,8 @@ priv fn dispatch_cd(mut b: Browser, c: Command, m: Macros) -> Vec<Effect> {
         b.history(-1i64)
         return dispatch_load_for(b)
     }
+    // `-r` follows links, which needs the disk, so the app does it.
+    if arg.starts_with("-r ") { return [Effect.App { command: dispatch_filled(c, m) }] }
     let expanded: Option<str> = dispatch_expand_plain(arg, m)
     let path = match expanded {
         .Some(p) => if p.is_empty() { arg.clone() } else { p },
@@ -711,8 +713,14 @@ priv fn dispatch_change_mode(mut b: Browser, c: Command) -> Vec<Effect> {
     dispatch_bad("Unknown mode: $mode")
 }
 
+/// The command with its macros filled in, so `set_bookmark %any` names the pressed key.
+/// A line that cannot be filled in stays as typed: a search may hold a plain `%`.
+priv fn dispatch_filled(c: Command, m: Macros) -> Command {
+    Command { name: c.name.clone(), rest: dispatch_expand_plain(c.rest.clone(), m) ?? c.rest.clone(), count: c.count }
+}
+
 priv fn dispatch_tag_toggle(mut b: Browser, c: Command) -> Vec<Effect> {
-    let tag = dispatch_arg(c.rest.trim(), "tag") ?? "1"
+    let tag = dispatch_arg(c.rest.trim(), "tag") ?? "*"
     for p in b.selection() {
         if b.tagged.contains(p.clone()) {
             let _ = b.tagged.remove(p)
@@ -1197,7 +1205,7 @@ pub fn dispatch(mut b: Browser, c: Command, m: Macros, page: u64) -> Vec<Effect>
     if name == "cd" { return dispatch_cd(mut b, c, m) }
     if name == "history_go" { return dispatch_history_go(mut b, c) }
     if name == "jump_non" { return dispatch_jump_non(mut b) }
-    if dispatch_is_app(name) { return [Effect.App { command: c.clone() }] }
+    if dispatch_is_app(name) { return [Effect.App { command: dispatch_filled(c, m) }] }
     if name == "tab_new" { return dispatch_tab_new(mut b, c, m) }
     if name == "tab_open" { return dispatch_tab_open(mut b, c) }
     if name == "tab_close" { return dispatch_tab_close(mut b) }
@@ -1207,7 +1215,7 @@ pub fn dispatch(mut b: Browser, c: Command, m: Macros, page: u64) -> Vec<Effect>
     if name == "mark_files" { return dispatch_mark_files(mut b, c, page) }
     if name == "toggle_visual_mode" { return dispatch_toggle_visual(mut b, c) }
     if name == "change_mode" { return dispatch_change_mode(mut b, c) }
-    if name == "tag_toggle" { return dispatch_tag_toggle(mut b, c) }
+    if name == "tag_toggle" { return dispatch_tag_toggle(mut b, dispatch_filled(c, m)) }
     if name == "tag_remove" { return dispatch_tag_remove(mut b, c) }
     if name == "copy" { return dispatch_copy(mut b, c, false) }
     if name == "cut" { return dispatch_copy(mut b, c, true) }

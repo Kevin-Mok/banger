@@ -35,9 +35,10 @@ pub struct App {
     pub choices_index: u64 = 0
     /// The live scout filter applied to the open folder, if any.
     pub filter: Option<bangercore.Scout> = .None
+    /// The one folder the filter belongs to.
+    pub filter_path: str = ""
     /// `~/.local/share/banger`: banger's own tags, history and bookmarks.
     pub data: str = ""
-    pub tags: Map<str, str> = Map.new()
     pub tags_dirty: bool = false
     pub bookmarks: Map<str, str> = Map.new()
     pub bookmarks_dirty: bool = false
@@ -45,6 +46,8 @@ pub struct App {
     pub history_dirty: bool = false
     /// A bulk rename's editor file and the files it lists, until the plan is read back.
     pub bulk_seq: u64 = 0
+    /// Marks this run's scratch files, so two bangers never share one.
+    pub pid: u64 = 0
     pub bulk_file: str = ""
     pub bulk_paths: Vec<str> = []
     pub bulk_go: bool = false
@@ -59,6 +62,10 @@ pub struct App {
     /// The task view, its cursor, and a quit that waits on the running job.
     pub tasks: bool = false
     pub task_cursor: u64 = 0u64
+    pub task_keys: bangercore.KeyMap
+    pub task_buf: bangercore.KeyBuffer = .{}
+    /// An `fzf_*` command `main` must run, and where its answer goes.
+    pub fzf: str = ""
     pub pending_quit: bool = false
     pub cancel_job: bool = false
     /// Text for `main` to put on the clipboard, once.
@@ -121,6 +128,13 @@ fn app_keys_from(binds: [bangercore.Bind], ctx: bangercore.Context) -> bangercor
     m
 }
 
+/// The task view's binds. Ranger removes a task through Python, so banger has its own command for it.
+fn app_task_keys(binds: [bangercore.Bind]) -> bangercore.KeyMap {
+    let m = app_keys_from(binds, .Taskview)
+    for chord in ["dd", "<delete>"] { bangercore.KeyMap.bind(mut m, app_chord(chord).view_of(), "task_remove") }
+    m
+}
+
 /// The starting state. `o` is the user's listing options; `cfg` already holds every bind.
 pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config, home: str, confdir: str, editor: str) -> App {
     let opts = bangercore.ListOptions {
@@ -145,6 +159,7 @@ pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config
         keys: move keys
         console_keys: move console_keys
         pager_keys: move pager_keys
+        task_keys: app_task_keys(cfg.binds.view_of())
         buf: bangercore.KeyBuffer {}
         console_buf: bangercore.KeyBuffer {}
     }
@@ -177,6 +192,7 @@ pub fn app_reload(mut a: App, move cfg: bangercore.Config) {
     a.keys = app_keys_from(cfg.binds.view_of(), .Browser)
     a.console_keys = app_keys_from(cfg.binds.view_of(), .Console)
     a.pager_keys = app_keys_from(cfg.binds.view_of(), .Pager)
+    a.task_keys = app_task_keys(cfg.binds.view_of())
     a.config = move cfg
     a.dirty = true
 }
@@ -222,7 +238,16 @@ pub fn app_draw(a: App, c: Chrome, mut v: tui.View<Msg>) {
         .Some(p) => draw_pager(p, mut v),
         .None => {
             if a.choices_open {
-                draw_choices(a.choices.clone(), mut v)
+                // `r` lists the programs while the console asks which one.
+                match c.console {
+                    .Some(con) => {
+                        v.col(width: .Fill, height: .Fill) { v =>
+                            v.col(width: .Fill, height: .fixed((rows - 1u64).to_u16())) { v => draw_choices(a.choices.clone(), mut v) }
+                            view_console(mut v, con)
+                        }
+                    }
+                    .None => draw_choices(a.choices.clone(), mut v),
+                }
             } else if a.tasks {
                 draw_tasks(app_task_rows(a), a.task_cursor, mut v)
             } else {
@@ -475,6 +500,28 @@ fn app_choice_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     [bangercore.Effect.Redraw]
 }
 
+/// A key while the task view is open. Escape and q always leave it.
+fn app_task_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let plain = app_plain(k)
+    a.dirty = true
+    if plain.code == terminal.KEY_ESCAPE || plain.code == 113u32 {
+        a.tasks = false
+        a.task_buf = bangercore.KeyBuffer {}
+        return [bangercore.Effect.Redraw]
+    }
+    match bangercore.KeyMap.feed(a.task_keys, mut a.task_buf, plain) {
+        bangercore.Step.Run { command, count, .. } => {
+            if command == "task_remove" {
+                a.cancel_job = a.job_running
+                a.job_queue = []
+                return [bangercore.Effect.Redraw]
+            }
+            app_command(mut a, command, count)
+        }
+        _ => [bangercore.Effect.Redraw],
+    }
+}
+
 fn app_pager_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     let p = match std.mem.take(mut a.pager) {
         .Some(p) => p,
@@ -689,19 +736,22 @@ fn app_console(text: str, cursor: Option<u64>, move history: Vec<str>) -> banger
 fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     let con = std.mem.take(mut a.console) ?? bangercore.Console {}
     let keep = true
+    let cancelled = false
     let out: Vec<bangercore.Effect> = Vec.new<bangercore.Effect>()
     let plain = app_plain(k)
     let typed = "${con.text}"
-    let step = bangercore.KeyMap.feed(a.console_keys, mut a.console_buf, app_plain(k))
+    // A digit is text here. The key map would take it as a count.
+    let digit = plain.code >= 48u32 && plain.code <= 57u32 && plain.mods == 0u8
+    let step = if digit { bangercore.Step.Miss } else { bangercore.KeyMap.feed(a.console_keys, mut a.console_buf, plain) }
     match step {
         bangercore.Step.Run { command, .. } => {
             let edit = if command.starts_with("console_") { command[8u64..command.len()].clone() } else { command.clone() }
             match bangercore.Console.apply(mut con, edit) {
                 bangercore.ConsoleResult.Execute { .. } => {
                     keep = false
-                    for e in app_command(mut a, move typed, .None) { out.push(e.clone()) }
+                    for e in app_command(mut a, typed.clone(), .None) { out.push(e.clone()) }
                 },
-                bangercore.ConsoleResult.Close => { keep = false },
+                bangercore.ConsoleResult.Close => { keep = false; cancelled = true },
                 bangercore.ConsoleResult.None => {},
             }
         },
@@ -710,12 +760,13 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
                 match bangercore.Console.apply(mut con, "execute") {
                     bangercore.ConsoleResult.Execute { .. } => {
                         keep = false
-                        for e in app_command(mut a, move typed, .None) { out.push(e.clone()) }
+                        for e in app_command(mut a, typed.clone(), .None) { out.push(e.clone()) }
                     },
                     _ => {},
                 }
             } else if plain.code == terminal.KEY_ESCAPE {
                 keep = false
+                cancelled = true
             } else if plain.code == terminal.KEY_BACKSPACE || plain.code == terminal.KEY_DELETE {
                 let _ = bangercore.Console.apply(mut con, "delete")
             } else if plain.code == terminal.KEY_TAB {
@@ -733,9 +784,25 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     }
     if keep {
         a.console = .Some(con)
-        let _ = app_scout_live(mut a)
+        match app_scout_live(mut a) {
+            .Some(res) => {
+                // One match is left and the scout asked to open it.
+                if res.open {
+                    app_filter_clear(mut a)
+                    if res.close { a.console = .None }
+                    match app_scout_open(mut a, res) {
+                        .Some(e) => out.push(e),
+                        .None => {},
+                    }
+                }
+            }
+            .None => {},
+        }
     } else {
         a.console = .None
+        a.choices_open = false
+        // A filter that was only being typed goes away with its console.
+        if cancelled && app_scout_of(a, typed).is_some() { app_filter_clear(mut a) }
     }
     a.dirty = true
     out.push(bangercore.Effect.Redraw)
@@ -759,8 +826,11 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     if a.pager is .Some(_) {
         return app_pager_key(mut a, k)
     }
-    if a.choices_open {
+    if a.choices_open && a.console.is_none() {
         return app_choice_key(mut a, k)
+    }
+    if a.tasks && a.console.is_none() {
+        return app_task_key(mut a, k)
     }
     a.message = ""
     a.bad = false
@@ -791,16 +861,27 @@ fn app_miss(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     [bangercore.Effect.Redraw]
 }
 
+/// The folder a half-typed path is in: `cd sub/na` completes inside `sub`, once that is loaded.
+fn app_typed_dir(a: App, text: str) -> str {
+    let here = a.browser.here()
+    let space = text.find(" ") ?? text.len()
+    let arg = text[space..text.len()].trim()
+    let slash = std.text.rfind(arg, "/") ?? return here
+    let dir = arg[0u64..slash].clone()
+    if dir.is_empty() { return "/" }
+    if dir == "~" { return a.home.clone() }
+    if dir.starts_with("~/") { return std.path.join(a.home, dir[2u64..dir.len()].clone()) }
+    std.path.join(here, dir)
+}
+
 /// Tab completes the console's argument from the open folder and the setting names.
 fn app_complete(mut a: App, mut con: bangercore.Console) {
-    let entries: Vec<bangercore.Entry> = match a.browser.columns.get_view(a.browser.here()) {
+    let entries: Vec<bangercore.Entry> = match a.browser.columns.get_view(app_typed_dir(a, con.text)) {
         .Some(col) => col.entries.clone(),
         .None => Vec.new(),
     }
     let settings: Vec<str> = Vec.new()
     for pair in a.config.settings.entries() { settings.push(pair.0.clone()) }
-    let matches = bangercore.complete(con.text.clone(), entries, settings)
-    if matches.is_empty() { return }
     let parts = con.text.split(" ")
     let name = parts[0].clone()
     let arg = std.text.join(parts.slice(1u64, parts.len()), " ")
@@ -808,6 +889,9 @@ fn app_complete(mut a: App, mut con: bangercore.Console) {
         .Some(at) => arg[0u64..at + 1u64].clone(),
         .None => "",
     }
+    let leaf = arg[dir.len()..arg.len()]
+    let matches = bangercore.complete("${name} ${leaf}", entries, settings)
+    if matches.is_empty() { return }
     let mut_prefix = matches[0u64].clone()
     if matches.len() > 1u64 {
         let common = matches[0u64].clone()
@@ -951,14 +1035,14 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             .None
         },
         bangercore.Effect.Quit { all } => {
-            if a.job_running && !a.pending_quit {
+            if !all && a.browser.tabs.len() > 1u64 {
+                bangercore.Browser.tab_close(mut a.browser)
+                a.dirty = true
+            } else if a.job_running && !a.pending_quit {
                 a.pending_quit = true
                 a.question = "A job is running. Quit anyway? (y/N)"
                 a.message = a.question.clone()
                 a.bad = true
-                a.dirty = true
-            } else if !all && a.browser.tabs.len() > 1u64 {
-                bangercore.Browser.tab_close(mut a.browser)
                 a.dirty = true
             } else {
                 a.quit = true
@@ -1016,7 +1100,7 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
         },
         bangercore.Effect.BulkRename { paths } => {
             a.bulk_seq += 1u64
-            a.bulk_file = "${a.home}/.cache/banger/bulkrename-${a.bulk_seq}.txt"
+            a.bulk_file = "${a.home}/.cache/banger/bulkrename-${a.pid}-${a.bulk_seq}.txt"
             a.bulk_paths = paths.clone()
             a.bulk_go = true
             a.message = ""
@@ -1082,7 +1166,7 @@ pub fn app_bulk_plan(mut a: App, paths: Vec<str>, edited: str) {
         a.bulk_ops = []
         return
     }
-    let question = "Rename ${paths.len()} files? (y/N)"
+    let question = "Rename ${plan.ops.len()} files? (y/N)"
     a.message = question.clone()
     a.question = question
     a.bad = false
@@ -1125,24 +1209,6 @@ fn app_help_text(a: App) -> str {
     out
 }
 
-/// A cumulative size for the marked files, or the cursor's file.
-fn app_cumulative_size(a: App) -> str {
-    let marked = a.browser.selection()
-    if marked.is_empty() { return "0 B" }
-    let here = a.browser.here()
-    let total: u64 = 0u64
-    match a.browser.columns.get_view(here.clone()) {
-        .Some(col) => {
-            for i in 0..col.entries.len() {
-                let path = app_path(here, col.entries[i].name)
-                if marked.contains(path) && !col.entries[i].is_dir() { total += col.entries[i].size }
-            }
-        }
-        .None => {}
-    }
-    bangercore.human_size(total)
-}
-
 /// Rebuilds the keys and options from the config, discarding changes made this session.
 fn app_reset(mut a: App) {
     a.keys = app_keys_from(a.config.binds.view_of(), .Browser)
@@ -1153,6 +1219,54 @@ fn app_reset(mut a: App) {
     a.message = "Settings reset"
     a.bad = false
     a.dirty = true
+}
+
+/// The next file in reading order: into a folder, down a row, or on after the end of a folder.
+fn app_traverse(mut a: App) {
+    a.dirty = true
+    let dir = match a.browser.selected() { .Some(e) => e.is_dir(), .None => false }
+    if dir {
+        let _ = a.browser.enter()
+        return
+    }
+    loop {
+        let here = a.browser.here()
+        let last = match a.browser.columns.get_view(here.clone()) {
+            .Some(c) => c.cursor + 1u64 >= c.entries.len(),
+            .None => true,
+        }
+        if !last {
+            a.browser.move_by(1i64, a.page)
+            return
+        }
+        if here == "/" { return }
+        bangercore.Browser.go(mut a.browser, std.path.parent(here) ?? "/")
+    }
+}
+
+/// The program for an `fzf_*` command. It writes the pick into the file `$1`.
+pub fn app_fzf_launch(name: str, file: str) -> bangercore.Launch {
+    let line = if name == "fzf_locate" { r#"locate / | fzf >"$1""# } else { r#"fzf >"$1""# }
+    bangercore.Launch { line: line, args: [file.clone()] }
+}
+
+/// What was picked: go to it, or for `fzf_bring` move it into the open folder.
+pub fn app_fzf_done(mut a: App, name: str, text: str, dir: bool) -> Vec<bangercore.Effect> {
+    let pick = if text.ends_with("\n") { text[0u64..text.len() - 1u64].clone() } else { text.clone() }
+    if pick.starts_with("./") { pick = pick[2u64..pick.len()].clone() }
+    if pick.is_empty() { return [] }
+    let here = a.browser.here()
+    let path = std.path.join(here, pick)
+    if name == "fzf_bring" {
+        return [bangercore.Effect.Run { op: .Paste { sources: [path], into: here, cut: true, overwrite: false, append: false } }]
+    }
+    if dir {
+        bangercore.Browser.go(mut a.browser, path)
+    } else {
+        bangercore.Browser.go(mut a.browser, std.path.parent(path) ?? "/")
+        a.focus_after = .Some(path)
+    }
+    [bangercore.Effect.Load { path: a.browser.here() }]
 }
 
 /// A command only the app can run. The rest are added card by card.
@@ -1186,10 +1300,7 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
         return .None
     }
     if name == "get_cumulative_size" {
-        a.message = app_cumulative_size(a)
-        a.bad = false
-        a.dirty = true
-        return .None
+        return .Some(bangercore.Effect.Open { paths: a.browser.selection(), app: "cumulative_size" })
     }
     if name == "reset" {
         app_reset(mut a)
@@ -1230,9 +1341,7 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
         return .None
     }
     if name == "tag_toggle" || name == "tag_remove" {
-        a.tags = a.browser.tagged.clone()
         a.tags_dirty = true
-        a.message = "Tags saved when you quit"
         a.dirty = true
         return .None
     }
@@ -1278,6 +1387,16 @@ fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effec
         a.dirty = true
         return effect
     }
+    if name == "traverse" {
+        app_traverse(mut a)
+        return .None
+    }
+    // `cd -r PATH` needs the disk to follow links, so `main` does it.
+    if name == "cd" { return .Some(bangercore.Effect.App { command: c.clone() }) }
+    if name.starts_with("fzf_") {
+        a.fzf = name
+        return .None
+    }
     a.message = "not wired yet: ${name}"
     a.bad = false
     a.dirty = true
@@ -1297,12 +1416,21 @@ fn app_scout_of(a: App, line: str) -> Option<bangercore.Scout> {
 
 /// Applies a scout result: a pattern becomes the filter, and only a scout that asked to
 /// filter may clear one. The folder reloads so `scout_matches` does the filtering.
+fn app_filter_clear(mut a: App) {
+    let held = match a.filter { .Some(f) => !f.permanent, .None => false }
+    if held {
+        a.filter = .None
+        a.reload = .Some(a.browser.here())
+    }
+}
+
 fn app_scout_result(mut a: App, s: bangercore.Scout, move r: bangercore.ScoutResult) {
     match r.filter {
         .Some(p) => {
             let f = s.clone()
             f.pattern = p
             a.filter = .Some(f)
+            a.filter_path = a.browser.here()
             a.reload = .Some(a.browser.here())
         },
         .None => {
@@ -1334,8 +1462,8 @@ pub fn app_scout_live(mut a: App) -> Option<bangercore.ScoutResult> {
 /// Filters one loaded column with the live scout, keeping the cursor on the same name.
 fn app_filter_column(mut a: App, move c: bangercore.Column) -> bangercore.Column {
     let s = match a.filter.clone() {
-        .Some(s) => s.clone(),
-        .None => return c,
+        .Some(s) if c.path == a.filter_path => s.clone(),
+        _ => return c,
     }
     let names: Vec<str> = Vec.new()
     for i in 0..c.entries.len() { names.push(c.entries[i].name.clone()) }
@@ -1371,7 +1499,7 @@ fn app_scout_open(mut a: App, r: bangercore.ScoutResult) -> Option<bangercore.Ef
 
 /// The state `main` fills from banger's own data folder, so the app itself reads no disk.
 pub fn app_set_tags(mut a: App, move t: Map<str, str>) {
-    a.tags = move t
+    a.browser.tagged = move t
     a.tags_dirty = false
 }
 
@@ -1387,7 +1515,7 @@ pub fn app_set_bookmarks(mut a: App, move b: Map<str, str>) {
 
 /// The tags file text, only when it changed.
 pub fn app_tags_due(a: App) -> Option<str> {
-    if a.tags_dirty { .Some(bangercore.tags_text(a.tags.clone())) } else { .None }
+    if a.tags_dirty { .Some(bangercore.tags_text(a.browser.tagged.clone())) } else { .None }
 }
 
 /// The history file text, only when it changed.
@@ -1416,8 +1544,7 @@ pub fn app_bookmarks_due(a: App) -> Option<str> {
 pub fn app_marks_from(text: str) -> Map<str, str> {
     let m: Map<str, str> = Map.new()
     for line in text.lines() {
-        let row = line.trim()
-        if row.is_empty() { continue }
+        let row = line.clone()
         let at = try { std.text.find(row, ":")? } catch { std.NotFound { .. } => continue }
         let key = row[0..at].clone()
         let path = row[at + 1u64..row.len()].clone()
@@ -1489,6 +1616,10 @@ pub fn app_child(l: bangercore.Launch, dir: str) -> AppChild {
 pub fn app_open(a: App, paths: Vec<str>, app: str, mime: str) -> bangercore.Launch {
     if app == "display_file" {
         return bangercore.Launch { line: r#"${PAGER:-less} -- "$@""#, args: paths.clone() }
+    }
+    if app == "cumulative_size" {
+        // `du` can take long on a big folder, so it runs where Ctrl-C can stop it.
+        return bangercore.Launch { line: r#"du -shc -- "$@""#, args: paths.clone(), wait: true }
     }
     let editor = app == "my_edit" || app == r#"$EDITOR"#
     let name = if editor { r#"${VISUAL:-${EDITOR:-vi}}"# } else { app.clone() }

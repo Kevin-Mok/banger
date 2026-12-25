@@ -190,8 +190,8 @@ test "a plain setting stores its value" {
 
 test "a command only the app can run says it is not wired" {
     let a = app_test_new([])
-    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "fzf_select" } })
-    assert a.message == "not wired yet: fzf_select"
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "no_such" } })
+    assert a.message == "not wired yet: no_such"
 }
 
 test "notify sets the message and abort clears it" {
@@ -519,7 +519,7 @@ test "a tag command copies the browser tags into bangers own data" {
     let a = app_test_loaded([app_test_file("a")], 0u64)
     a.browser.tagged.insert("/home/u/p/a", "*")
     let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "tag_toggle", rest: "1".clone() } })
-    assert a.tags.lookup("/home/u/p/a") == .Some("*")
+    assert a.browser.tagged.lookup("/home/u/p/a") == .Some("*")
     assert a.tags_dirty
     assert app_tags_due(a) == .Some("/home/u/p/a\n")
 }
@@ -577,11 +577,11 @@ test "a bulk rename effect asks for its own editor file" {
     let a = app_test_new([])
     let _ = app_effect(mut a, bangercore.Effect.BulkRename { paths: ["/home/u/p/a".clone(), "/home/u/p/b".clone()] })
     assert a.bulk_go
-    assert a.bulk_file == "/home/u/.cache/banger/bulkrename-1.txt"
+    assert a.bulk_file == "/home/u/.cache/banger/bulkrename-0-1.txt"
     assert a.bulk_paths == ["/home/u/p/a", "/home/u/p/b"]
     match app_bulk_take(mut a) {
         .Some(pair) => {
-            assert pair.0 == "/home/u/.cache/banger/bulkrename-1.txt"
+            assert pair.0 == "/home/u/.cache/banger/bulkrename-0-1.txt"
             assert pair.1.len() == 2u64
         },
         .None => assert false,
@@ -759,12 +759,12 @@ test "the log pager shows messages" {
     assert app.contains("Command not found")
 }
 
-test "get_cumulative_size adds the marked files" {
-    let a = app_test_loaded([app_test_file("a"), app_test_file("b"), app_test_file("c")], 0u64)
-    a.browser.marked.insert("/home/u/p/a")
-    a.browser.marked.insert("/home/u/p/b")
-    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "get_cumulative_size" } })
-    assert a.message == "4 B"
+test "get_cumulative_size asks du, so folders count too" {
+    let a = app_test_loaded([app_test_dir("d")], 0u64)
+    let e = app_app_command(mut a, bangercore.Command { name: "get_cumulative_size", rest: "" })
+    assert e == .Some(bangercore.Effect.Open { paths: ["/home/u/p/d"], app: "cumulative_size" })
+    let l = app_open(a, ["/home/u/p/d"], "cumulative_size", "")
+    assert l.line.starts_with("du ") && l.wait && l.args == ["/home/u/p/d"]
 }
 
 test "reset rebuilds the keys and settings from the config" {
@@ -777,4 +777,97 @@ test "reset rebuilds the keys and settings from the config" {
     assert a.browser.options.show_hidden
     assert a.message == "Settings reset"
     assert app_hints(a).is_empty()
+}
+
+fn app_test_console(mut a: App, text: str) {
+    let _ = app_effect(mut a, .Console { text: text.clone(), cursor: .None })
+}
+
+fn app_test_type(mut a: App, text: str) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = []
+    for i in 0u64..text.len() { for e in app_key(mut a, app_test_key(text.byte(i).to_u32(), 0u8)) { out.push(e.clone()) } }
+    out
+}
+
+test "saved tags show again, and a new tag keeps the old ones" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    app_set_tags(mut a, bangercore.load_tags("/home/u/old\n"))
+    let _ = app_command(mut a, "tag_toggle", .None)
+    a.tags_dirty = true
+    let text = app_tags_due(a) ?? ""
+    assert text.contains("/home/u/old") && text.contains("/home/u/p/a")
+}
+
+test "the task view has its own keys and q leaves it, not the app" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    a.tasks = true
+    a.job_running = true
+    let _ = app_type_quiet(mut a, "dd")
+    assert a.cancel_job
+    let _ = app_type_quiet(mut a, "q")
+    assert !a.tasks && !a.quit
+}
+
+fn app_type_quiet(mut a: App, text: str) -> u64 { app_test_type(mut a, text).len() }
+
+test "find opens the only match and leaves the console" {
+    let a = app_test_loaded([app_test_file("apple"), app_test_file("berry")], 0u64)
+    a.config.aliases.insert("find", "scout -aets")
+    app_test_console(mut a, "find ")
+    let effects = app_test_type(mut a, "b")
+    assert effects.contains(bangercore.Effect.Open { paths: ["/home/u/p/berry"], app: "" })
+    assert a.console.is_none()
+}
+
+test "a filter stays with its folder, and Escape while typing drops it" {
+    let a = app_test_loaded([app_test_file("apple"), app_test_file("berry")], 0u64)
+    app_test_console(mut a, "scout -ft ")
+    let _ = app_test_type(mut a, "b")
+    assert a.filter is .Some(_)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u", entries: [app_test_dir("p"), app_test_dir("q")], loaded: true } })
+    match a.browser.columns.get_view("/home/u") { .Some(c) => assert c.entries.len() == 2u64, .None => assert false }
+    let _ = app_key(mut a, app_test_key(terminal.KEY_ESCAPE, 0u8))
+    assert a.filter.is_none()
+}
+
+test "Tab completes inside the typed folder, never the open one" {
+    let a = app_test_loaded([app_test_dir("sub"), app_test_dir("other")], 0u64)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p/sub", entries: [app_test_dir("one"), app_test_dir("two")], loaded: true } })
+    let c = bangercore.Console { text: "cd sub/o", cursor: 8u64 }
+    app_complete(mut a, mut c)
+    assert c.text == "cd sub/one"
+    let none = bangercore.Console { text: "cd nowhere/o", cursor: 12u64 }
+    app_complete(mut a, mut none)
+    assert none.text == "cd nowhere/o"
+}
+
+test "the program list lets the console take the keys" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    a.choices_open = true
+    app_test_console(mut a, "open_with ")
+    let _ = app_test_type(mut a, "1")
+    assert a.choices_open == true
+    let effects = app_key(mut a, app_test_key(terminal.KEY_ENTER, 0u8))
+    assert effects.contains(bangercore.Effect.Open { paths: ["/home/u/p/a"], app: "1" })
+    assert a.choices_open == false
+}
+
+test "an fzf pick goes to the file, enters a folder, or brings it here" {
+    let a = app_test_loaded([app_test_dir("sub")], 0u64)
+    let _ = app_fzf_done(mut a, "fzf_select", "./sub/x y\n", false)
+    assert a.browser.here() == "/home/u/p/sub" && a.focus_after == .Some("/home/u/p/sub/x y")
+    let _ = app_fzf_done(mut a, "fzf_locate", "/etc\n", true)
+    assert a.browser.here() == "/etc"
+    assert app_fzf_done(mut a, "fzf_bring", "/x/f\n", false) == [bangercore.Effect.Run { op: .Paste { sources: ["/x/f"], into: "/etc", cut: true, overwrite: false, append: false } }]
+    assert app_fzf_done(mut a, "fzf_select", "", false).is_empty()
+}
+
+test "traverse goes into a folder and on past the end of one" {
+    let a = app_test_loaded([app_test_dir("d"), app_test_file("z")], 0u64)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p/d", entries: [app_test_file("x")], loaded: true } })
+    let _ = app_command(mut a, "traverse", .None)
+    app_traverse(mut a)
+    assert a.browser.here() == "/home/u/p/d"
+    app_traverse(mut a)
+    assert a.browser.here() == "/home/u/p" && app_test_cursor(a, "/home/u/p") == 1u64
 }

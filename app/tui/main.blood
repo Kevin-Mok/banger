@@ -65,39 +65,37 @@ fn app_write_ok(path: str, text: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
 
-/// Banger's own tags, history and bookmarks. Ranger's files are read once and never written.
-fn app_userdata_load(mut a: App, home: str) needs { std.sys.Fs } {
-    let data = std.path.join(home.clone(), ".local/share/banger")
-    a.data = data.clone()
-    let ranger = std.path.join(home.clone(), ".local/share/ranger")
-    let own_tags = app_read(std.path.join(data.clone(), "tagged"))
-    let tags = if own_tags.is_empty() { app_read(std.path.join(ranger.clone(), "tagged")) } else { own_tags }
-    app_set_tags(mut a, bangercore.load_tags(tags))
-    let own_history = app_read(std.path.join(data.clone(), "history"))
-    let history = if own_history.is_empty() { app_read(std.path.join(ranger, "history")) } else { own_history }
-    app_set_history(mut a, bangercore.load_history(history, 1000u64))
-    let mut_marks = bangercore.load_marks(home.clone())
-    for pair in app_marks_from(app_read(std.path.join(data, "bookmarks"))).entries() {
-        mut_marks.insert(pair.0.clone(), pair.1.clone())
-    }
-    app_set_bookmarks(mut a, move mut_marks)
+/// Banger's own copy when it exists, even an empty one, else ranger's file. Ranger's is never written.
+fn app_own_or(own: str, other: str) -> str needs { std.sys.Fs } {
+    if (std.sys.Fs.exists(own) ?? false) { app_read(own) } else { app_read(other) }
 }
 
-/// Writes only the banger copies that changed, never ranger's files.
-fn app_userdata_save(a: App) needs { std.sys.Fs } {
-    if a.data.is_empty() { return }
-    let _ = try { std.sys.Fs.make_dir_all(a.data.clone())?; true } catch { std.sys.IoError { .. } => false }
-    match app_tags_due(a) {
-        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "tagged"), text) },
-        .None => {}
+fn app_userdata_load(mut a: App, home: str) needs { std.sys.Fs } {
+    a.data = std.path.join(home, ".local/share/banger")
+    let ranger = std.path.join(home, ".local/share/ranger")
+    app_set_tags(mut a, bangercore.load_tags(app_own_or(std.path.join(a.data, "tagged"), std.path.join(ranger, "tagged"))))
+    app_set_history(mut a, bangercore.load_history(app_own_or(std.path.join(a.data, "history"), std.path.join(ranger, "history")), 1000u64))
+    let marks = std.path.join(a.data, "bookmarks")
+    app_set_bookmarks(mut a, if (std.sys.Fs.exists(marks) ?? false) { app_marks_from(app_read(marks)) } else { bangercore.load_marks(home) })
+}
+
+/// Writes the copies that changed, right away, so a crash loses nothing.
+fn app_userdata_save(mut a: App) needs { std.sys.Fs } {
+    if !(a.tags_dirty || a.history_dirty || a.bookmarks_dirty) { return }
+    let ok = try { std.sys.Fs.make_dir_all(a.data)?; true } catch { std.sys.IoError { .. } => false }
+    for pair in [("tagged", app_tags_due(a)), ("history", app_history_due(a)), ("bookmarks", app_bookmarks_due(a))] {
+        match pair.1 {
+            .Some(text) => { if !app_write_ok(std.path.join(a.data, pair.0), text) { ok = false } },
+            .None => {}
+        }
     }
-    match app_history_due(a) {
-        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "history"), text) },
-        .None => {}
-    }
-    match app_bookmarks_due(a) {
-        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "bookmarks"), text) },
-        .None => {}
+    a.tags_dirty = false
+    a.history_dirty = false
+    a.bookmarks_dirty = false
+    if !ok {
+        a.message = "cannot save into ${a.data}"
+        a.bad = true
+        a.dirty = true
     }
 }
 
@@ -133,6 +131,7 @@ struct app_JobShared {
     pending: Option<bangercore.Op> = .None
     busy: bool = false
     stop: bool = false
+    cancel: bool = false
     done: u64 = 0u64
     total: u64 = 0u64
     path: str = ""
@@ -141,12 +140,13 @@ struct app_JobShared {
     created: Vec<str> = []
 }
 
-/// Report progress into the shared state.
-fn app_job_report(shared: view std.sync.Mutex<app_JobShared>, p: bangercore.Progress) {
-    std.sync.Mutex.with(shared, |s| {
+/// Records progress. True when the operation should stop.
+fn app_job_report(shared: view std.sync.Mutex<app_JobShared>, p: bangercore.Progress) -> bool {
+    std.sync.Mutex.with(shared, |s| -> bool {
         s.done = p.done
         s.total = p.total
         s.path = p.path.clone()
+        s.stop || s.cancel
     })
 }
 
@@ -167,6 +167,7 @@ fn app_job_worker_take(shared: view std.sync.Mutex<app_JobShared>) -> Option<ban
     std.sync.Mutex.with(shared, |s| -> Option<bangercore.Op> {
         if s.busy || s.pending.is_none() { return .None }
         s.busy = true
+        s.cancel = false
         s.finished = false
         s.failed = ""
         std.mem.take(mut s.pending)
@@ -177,20 +178,21 @@ fn app_job_worker_stop(shared: view std.sync.Mutex<app_JobShared>) -> bool {
     std.sync.Mutex.with(shared, |s| -> bool { s.stop })
 }
 
-/// One long-lived worker per session. It takes one operation at a time from the shared slot.
-fn app_job_worker(shared: view std.sync.Mutex<app_JobShared>, move src: std.tasks.CancelSource) -> () needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    loop {
-        let tok = std.tasks.CancelSource.token(src)
-        if std.tasks.CancelToken.is_cancelled(tok) || app_job_worker_stop(shared) { break }
+/// The one worker. It outlives every session, so an editor can open while a copy runs.
+fn app_job_worker(shared: view std.sync.Mutex<app_JobShared>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    while !app_job_worker_stop(shared) {
         match app_job_worker_take(shared) {
             .Some(op) => {
+                let src = std.tasks.CancelSource.new()
+                let tok = std.tasks.CancelSource.token(src)
                 let why = ""
-                let made = try { Option.Some<Vec<str>>(bangercore.run_op(op, tok, { p => app_job_report(shared, p) })?) } catch {
+                let made = try { Option.Some<Vec<str>>(bangercore.run_op(op, tok, { p => if app_job_report(shared, p) { std.tasks.CancelSource.cancel(src) } })?) } catch {
                     std.sys.IoError { kind, path } => {
-                        why = "${std.sys.IoKind.message(kind)}: ${path}"
+                        why = if std.tasks.CancelToken.is_cancelled(tok) { "Cancelled" } else { "${std.sys.IoKind.message(kind)}: ${path}" }
                         Option<Vec<str>>.None
                     }
                 }
+                std.tasks.CancelSource.close(move src)
                 app_job_record(shared, made, why)
             },
             .None => {
@@ -199,13 +201,12 @@ fn app_job_worker(shared: view std.sync.Mutex<app_JobShared>, move src: std.task
             },
         }
     }
-    std.tasks.CancelSource.close(move src)
 }
 
 /// Hands one operation to the worker, if it is idle.
 fn app_job_submit(shared: view std.sync.Mutex<app_JobShared>, move op: bangercore.Op) -> bool {
     std.sync.Mutex.with(shared, |s| -> bool {
-        if s.busy { return false }
+        if s.busy || s.pending.is_some() { return false }
         s.pending = .Some(op)
         s.finished = false
         s.done = 0u64
@@ -232,10 +233,21 @@ fn app_job_snapshot(shared: view std.sync.Mutex<app_JobShared>) -> (bool, u64, u
     })
 }
 
-/// Cancels the worker and asks it to stop, so a quit leaves no work behind.
-fn app_job_stop(shared: view std.sync.Mutex<app_JobShared>, src: std.tasks.CancelSource) {
-    std.sync.Mutex.with(shared, |s| { s.stop = true })
-    std.tasks.CancelSource.cancel(src)
+/// Asks the running operation to stop at its next step, and with `all` the worker too.
+fn app_job_stop(shared: view std.sync.Mutex<app_JobShared>, all: bool) {
+    std.sync.Mutex.with(shared, |s| {
+        s.cancel = true
+        if all { s.stop = true }
+    })
+}
+
+/// Where fzf writes what was picked.
+fn app_fzf_file(a: App) -> str {
+    "${a.home}/.cache/banger/fzf-${a.pid}"
+}
+
+fn app_remove(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 fn app_source(mut a: App, path: str) needs { std.sys.Fs } {
@@ -250,6 +262,16 @@ fn app_source(mut a: App, path: str) needs { std.sys.Fs } {
     }
 }
 
+/// `cd -r PATH`: goes to the real folder behind any links.
+fn app_cd_real(mut a: App, rest: str) needs { std.sys.Fs } {
+    let arg = rest.trim()[3u64..rest.trim().len()].trim()
+    let path = if arg == "~" || arg.starts_with("~/") { "${a.home}${arg[1u64..arg.len()]}" } else { std.path.join(a.browser.here(), arg) }
+    let real = app_resolve(path)
+    bangercore.Browser.go(mut a.browser, real)
+    a.reload = .Some(real)
+    a.dirty = true
+}
+
 /// Runs effects until one needs the terminal; that program is returned and the rest wait in `a.later`.
 fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Loader) -> Option<AppChild> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let child: Option<AppChild> = .None
@@ -262,6 +284,7 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
             .Some(x) => match x {
                 .Run { op } => { app_job_start(mut a, op); .None },
                 .Source { path } => { app_source(mut a, path); .None },
+                .App { command } => { app_cd_real(mut a, command.rest); .None },
                 .Shell { line, flags } => Option.Some(bangercore.plan_shell(line, flags)),
                 .Open { paths, app } => {
                     let mime = if paths.is_empty() { "" } else { bangercore.mime_of(paths[0u64]) }
@@ -295,6 +318,7 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
                     let _ = try { std.sys.Fs.make_dir_all(parent)?; true } catch { std.sys.IoError { .. } => false }
                 }
                 if !app_write_ok(file.clone(), text) {
+                    a.bulk_file = ""
                     a.message = "cannot write ${file}"
                     a.bad = true
                 } else {
@@ -303,6 +327,11 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
                 }
             },
             .None => {},
+        }
+        if !a.fzf.is_empty() && child.is_none() {
+            let file = app_fzf_file(a)
+            let _ = try { std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?; true } catch { std.sys.IoError { .. } => false }
+            child = .Some(app_child(app_fzf_launch(a.fzf, file), a.browser.here()))
         }
         match app_clipboard_take(mut a) {
             .Some(text) => {
@@ -418,7 +447,7 @@ fn app_cell(ws: terminal.Winsize) -> (u16, u16) {
 }
 
 /// One terminal session. It closes its host on every exit, including a child request.
-fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
+fn app_session(mut a: App, mut l: bangercore.Loader, job_shared: view std.sync.Mutex<app_JobShared>) -> app_SessionEnd needs {
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup,
@@ -430,7 +459,6 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         app_print_err("banger: needs a terminal on standard input and output")
         return app_SessionEnd { code: 2i32, child: .None }
     }
-    let end = scope {
     let ws = h.size()
     let cell = app_cell(ws)
     let mut_cols = ws.ws_col
@@ -450,10 +478,6 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
     let code = 0i32
     let child: Option<AppChild> = .None
     let quit = false
-    // One worker per session, borrowed through this scope's fork.
-    let job_shared = std.sync.Mutex.new<app_JobShared>(app_JobShared {})
-    let job_cancel = std.tasks.CancelSource.new()
-    let job_task = fork { app_job_worker(job_shared, std.tasks.CancelSource.share(job_cancel)) }
     let start = std.mem.take(mut a.later)
     for e in app_start(mut a) { start.push(e.clone()) }
     // Answers come from other tasks, which cannot wake this loop. It looks often for a while after a
@@ -475,6 +499,11 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         if job_busy && !job_finished {
             app_job_progress(mut a, bangercore.Progress { done: job_done, total: job_total, path: job_path })
         }
+        if job_busy { busy_until = h.now() + 2_000_000_000u64 }
+        if a.cancel_job {
+            a.cancel_job = false
+            app_job_stop(job_shared, false)
+        }
         if job_finished {
             let _ = app_job_finished(mut a, job_created, job_failed)
             app_job_clear(job_shared)
@@ -485,6 +514,7 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
                 .None => {},
             }
         }
+        app_userdata_save(mut a)
         app_pump(mut a, mut l, mut_cols, mut_rows)
         if a.dirty {
             a.dirty = false
@@ -543,28 +573,22 @@ fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
         if a.quit || child is .Some(_) { break }
     }
     // A session's images do not outlive it; Kitty must clear them before the terminal is restored.
-    app_job_stop(job_shared, job_cancel)
-    let _ = std.tasks.Task.join_ok<()>(move job_task)
-    std.tasks.CancelSource.close(move job_cancel)
-    let _ = std.sync.Mutex.into_inner(move job_shared)
     let clear = std.bytes.of_str(app_clear_images)
     let _ = h.write(clear.view_of())
     let hc = terminal.Host.close(move h)
     terminal.WakeChannel.close(move wake)
     let final_code = if hc != 0i32 { hc } else { code }
     app_SessionEnd { code: final_code, child: child }
-    }
-    end
 }
 
 /// Opens a fresh host and runtime for each session, so `$EDITOR` and shells own the terminal.
-fn app_sessions(mut a: App, mut l: bangercore.Loader) -> i32 needs {
+fn app_sessions(mut a: App, mut l: bangercore.Loader, job_shared: view std.sync.Mutex<app_JobShared>) -> i32 needs {
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
     std.os.Libc, std.os.ExitCleanup,
 } {
     loop {
-        let end = app_session(mut a, mut l)
+        let end = app_session(mut a, mut l, job_shared)
         match end.child {
             .None => return end.code,
             .Some(c) => {
@@ -574,9 +598,22 @@ fn app_sessions(mut a: App, mut l: bangercore.Loader) -> i32 needs {
                     .Some(pair) => {
                         let (file, paths) = pair
                         let edited = app_read(file)
-                        app_bulk_plan(mut a, paths, edited)
+                        app_remove(file)
+                        if ok { app_bulk_plan(mut a, paths, edited) }
                     },
                     .None => {}
+                }
+                if !a.fzf.is_empty() {
+                    let name = std.mem.take(mut a.fzf)
+                    let file = app_fzf_file(a)
+                    let text = app_read(file)
+                    app_remove(file)
+                    let path = std.path.join(a.browser.here(), text.trim())
+                    let dir = try { std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+                    // They run before whatever else was waiting for the program to end.
+                    let next = app_fzf_done(mut a, name, text, dir)
+                    for e in std.mem.take(mut a.later) { next.push(e.clone()) }
+                    a.later = next
                 }
                 if !ok {
                     a.message = "cannot start ${c.argv[0u64]}"
@@ -669,20 +706,26 @@ fn app_run(move args: Args) -> u8 needs {
     a.images = app_images_available()
     a.page = 1u64
     app_userdata_load(mut a, home.clone())
+    a.pid = std.sys.Clock.wall().ns.to_u64()
     let cache = std.path.join(home.clone(), ".cache/thumbnails")
     let l = bangercore.Loader.new(cache)
     let closer = bangercore.Loader.share(l)
+    let job_shared = std.sync.Mutex.new<app_JobShared>(app_JobShared {})
     let code = scope {
         let t1 = fork { bangercore.Loader.work(bangercore.Loader.share(l)) }
         let t2 = fork { bangercore.Loader.work(bangercore.Loader.share(l)) }
-        let session_code = app_sessions(mut a, mut l)
+        let t3 = fork { app_job_worker(job_shared) }
+        let session_code = app_sessions(mut a, mut l, job_shared)
+        app_job_stop(job_shared, true)
+        let _ = std.tasks.Task.join_ok(move t3)
         bangercore.Loader.close(move closer)
         let _ = std.tasks.Task.join_ok(move t1)
         let _ = std.tasks.Task.join_ok(move t2)
         session_code
     }
     bangercore.Loader.close(move l)
-    app_userdata_save(a)
+    let _ = std.sync.Mutex.into_inner(move job_shared)
+    app_userdata_save(mut a)
     let here = a.browser.here()
     if !args.choosedir.is_empty() { app_write(args.choosedir, here) }
     if !a.chosen.is_empty() { app_write(args.choosefile, a.chosen) }

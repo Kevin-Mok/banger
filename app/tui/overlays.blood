@@ -115,9 +115,11 @@ pub fn draw_hints(hints: Vec<(str, str)>, mut v: tui.View<Msg>) {
                     } else {
                         "${hints[i].0}:${hints[i].1}"
                     }
-                    v.text_untrusted(text, width: .fixed(cell.to_u16()), height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(8))
+                    v.text_untrusted(text, width: .fixed(cell.to_u16()), height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(6), background: tui.Color.ansi(0))
                     i += rows
                 }
+                // The background covers the file rows underneath.
+                v.text("", width: .Fill, height: .fixed(1), background: tui.Color.ansi(0))
             }
         }
     }

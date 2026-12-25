@@ -1,4 +1,4 @@
-namespace rbgui
+namespace bangergui
 
 fn pool_test_names(v: Vec<str>) -> str { std.text.join(v, ",") }
 

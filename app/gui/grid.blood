@@ -1,5 +1,5 @@
 /// Photo grid with folder mosaics.
-namespace rbgui
+namespace bangergui
 
 priv fn grid_ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
@@ -57,7 +57,7 @@ pub fn mosaic(n: u64, w: f32, h: f32) -> Vec<ui.Rect> {
 }
 
 /// Full paths of the photos in a loaded column, first five only. The app asks the image pool for these.
-pub fn grid_photos(b: rbcore.Browser, folder: str) -> Vec<str> {
+pub fn grid_photos(b: bangercore.Browser, folder: str) -> Vec<str> {
     let photos: Vec<str> = []
     let col = match b.columns.get_view_str(folder) {
         .None => return photos
@@ -107,8 +107,8 @@ priv fn grid_photo(pool: ImagePool, path: str, w: f32, h: f32, mut v: ui.View<Ms
     }
 }
 
-priv fn grid_icon(name: str, kind: rbcore.Kind, tile: f32, mut v: ui.View<Msg>) {
-    let icon = rbcore.icon_for(name.clone(), kind)
+priv fn grid_icon(name: str, kind: bangercore.Kind, tile: f32, mut v: ui.View<Msg>) {
+    let icon = bangercore.icon_for(name.clone(), kind)
     let glyph: str = std.text.from_scalar(icon.glyph)
     let style = v.style(ui.Style { color: .Some(grid_ink(TEXT)) })
     v.col("icon-wrap", ui.Box {
@@ -137,7 +137,7 @@ priv fn grid_pane(index: u64, pane: u64, tile: f32, r: ui.Rect, path: str, pool:
     }
 }
 
-priv fn grid_icon_tile(b: rbcore.Browser, name: str, kind: rbcore.Kind, path: str, tile: f32, pool: ImagePool, mut v: ui.View<Msg>) {
+priv fn grid_icon_tile(b: bangercore.Browser, name: str, kind: bangercore.Kind, path: str, tile: f32, pool: ImagePool, mut v: ui.View<Msg>) {
     if kind is .Dir | .LinkDir {
         let photos = grid_photos(b, path.clone())
         if photos.len() > 0u64 {
@@ -155,7 +155,7 @@ priv fn grid_icon_tile(b: rbcore.Browser, name: str, kind: rbcore.Kind, path: st
     grid_icon(name, kind, tile, mut v)
 }
 
-priv fn grid_tile(b: rbcore.Browser, pool: ImagePool, tile: f32, index: u64, name: str, kind: rbcore.Kind, cursor: u64, mut v: ui.View<Msg>) {
+priv fn grid_tile(b: bangercore.Browser, pool: ImagePool, tile: f32, index: u64, name: str, kind: bangercore.Kind, cursor: u64, mut v: ui.View<Msg>) {
     let here: str = b.here()
     let path: str = std.path.join(here.clone(), name.clone())
     let selected: bool = index == cursor
@@ -174,7 +174,7 @@ priv fn grid_tile(b: rbcore.Browser, pool: ImagePool, tile: f32, index: u64, nam
     } }
 }
 
-priv fn grid_tiles(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+priv fn grid_tiles(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
     let here: str = b.here()
     let col = match b.columns.get_view_str(here) {
         .None => return
@@ -224,7 +224,7 @@ priv fn grid_say(mut v: ui.View<Msg>, text: str) {
 }
 
 /// `tile` is each tile's width in points; rows show only what the window can.
-pub fn grid(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
+pub fn grid(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>) {
     let size: f32 = if std.f32.is_finite(tile) && tile > 0.0 { tile } else { 1.0 }
     let here: str = b.here()
     let col = match b.columns.get_view_str(here) {

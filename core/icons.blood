@@ -1,5 +1,5 @@
 /// Nerd Fonts icons for folders and file types.
-namespace rbcore
+namespace bangercore
 
 /// `color` is `0x01RRGGBB`.
 @derive(Copy, Eq, Show)

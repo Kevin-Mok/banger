@@ -1,5 +1,5 @@
 /// The freedesktop thumbnail cache, shared with other file managers.
-namespace rbcore
+namespace bangercore
 
 @derive(Eq, Show)
 pub enum ThumbError { Unsupported, Empty, Broken { why: str }, TimedOut, Io { why: str } }

@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 fn sample() -> Macros {
     Macros {
@@ -7,7 +7,7 @@ fn sample() -> Macros {
         selection: ["/w/a.txt", "/w/b c.txt"],
         buffer: ["/w/x"],
         tagged: ["/w/t"],
-        confdir: "/home/k/.config/rb",
+        confdir: "/home/k/.config/banger",
         any: "bm",
     }
 }
@@ -92,7 +92,7 @@ test "double percent is a literal percent" {
 }
 
 test "confdir is the longest macro name" {
-    assert expand_macros("%confdir/x", sample(), false)? == "/home/k/.config/rb/x"
+    assert expand_macros("%confdir/x", sample(), false)? == "/home/k/.config/banger/x"
 }
 
 test "empty selection fails" {

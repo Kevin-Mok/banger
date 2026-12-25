@@ -1,8 +1,8 @@
 .ref
 .worktrees
 .blood/
-/rb
-/rb-gui
+/banger
+/banger-gui
 *.log
 /pkg/
 /pkg.new/

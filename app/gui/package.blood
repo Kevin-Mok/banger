@@ -1,12 +1,12 @@
-/// `rb-gui`: the same file manager in a window.
+/// `banger-gui`: the same file manager in a window.
 Package {
-    name: "rbgui"
+    name: "bangergui"
     version: "0.1.0"
-    entry: "rbgui.main"
+    entry: "bangergui.main"
     ffi: Ffi {}
     deps: [
         Dep { name: "image", allow_ffi: true }
-        Dep { name: "rbcore" }
+        Dep { name: "bangercore" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.app", allow_ffi: true }
     ]

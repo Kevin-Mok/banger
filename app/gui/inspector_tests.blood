@@ -1,9 +1,9 @@
-namespace rbgui
+namespace bangergui
 
 /// What one headless inspector frame is drawn from.
 priv struct inspector_test_Case {
-    e: Option<rbcore.Entry>
-    p: rbcore.Preview
+    e: Option<bangercore.Entry>
+    p: bangercore.Preview
     image: Option<ui.ImageId>
 }
 
@@ -17,7 +17,7 @@ priv fn inspector_test_near(a: f32, b: f32) -> bool {
 }
 
 /// Steps one inspector frame at `vw`x`vh` with no window and returns the scene.
-priv fn inspector_test_frame(e: Option<rbcore.Entry>, p: rbcore.Preview, image: Option<ui.ImageId>, vw: f32, vh: f32) -> ui.Scene<Msg> {
+priv fn inspector_test_frame(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Option<ui.ImageId>, vw: f32, vh: f32) -> ui.Scene<Msg> {
     let w = ui.Scene.open<Msg>(64u64, vw, vh)
     let shell = ui.FakeShell {}
     let case = inspector_test_Case { e: e.clone(), p: p.clone(), image: image }
@@ -31,11 +31,11 @@ priv fn inspector_test_node(w: ui.Scene<Msg>, key: str) -> Option<ui.Rect> {
 }
 
 /// `n` text preview lines of one span each.
-priv fn inspector_test_lines(n: u64) -> Vec<Vec<rbcore.Span>> {
-    let lines: Vec<Vec<rbcore.Span>> = []
+priv fn inspector_test_lines(n: u64) -> Vec<Vec<bangercore.Span>> {
+    let lines: Vec<Vec<bangercore.Span>> = []
     for i in 0..n {
-        let line: Vec<rbcore.Span> = []
-        line.push(rbcore.Span { text: "line ${i}" })
+        let line: Vec<bangercore.Span> = []
+        line.push(bangercore.Span { text: "line ${i}" })
         lines.push(line)
     }
     lines
@@ -83,12 +83,12 @@ test "span colour: 0 is the theme text, otherwise the packed RGB" {
 }
 
 test "folder size counts items, file size uses human_size" {
-    let one = rbcore.Entry { name: "a", kind: .Dir, size: 1 }
+    let one = bangercore.Entry { name: "a", kind: .Dir, size: 1 }
     assert inspector_size_text(one) == "1 item"
-    let many = rbcore.Entry { name: "b", kind: .Dir, size: 3 }
+    let many = bangercore.Entry { name: "b", kind: .Dir, size: 3 }
     assert inspector_size_text(many) == "3 items"
-    let file = rbcore.Entry { name: "c", kind: .File, size: 131 }
-    assert inspector_size_text(file) == rbcore.human_size(131)
+    let file = bangercore.Entry { name: "c", kind: .File, size: 131 }
+    assert inspector_size_text(file) == bangercore.human_size(131)
 }
 
 test "text from disk loses control and bidi characters" {
@@ -101,7 +101,7 @@ test "text from disk loses control and bidi characters" {
 
 test "an image placeholder takes the image's box until the texture arrives" {
     let placeholder = inspector_test_frame(
-        .Some(rbcore.Entry { name: "a.png", kind: .File, size: 10 }),
+        .Some(bangercore.Entry { name: "a.png", kind: .File, size: 10 }),
         .Image { png: "/tmp/a.png", width: 800, height: 400 },
         .None,
         400.0,
@@ -111,7 +111,7 @@ test "an image placeholder takes the image's box until the texture arrives" {
     assert empty.w == 400.0 && empty.h == 200.0
 
     let loaded = inspector_test_frame(
-        .Some(rbcore.Entry { name: "a.png", kind: .File, size: 10 }),
+        .Some(bangercore.Entry { name: "a.png", kind: .File, size: 10 }),
         .Image { png: "/tmp/a.png", width: 800, height: 400 },
         .Some(ui.ImageId { raw: 1u32 }),
         400.0,
@@ -123,7 +123,7 @@ test "an image placeholder takes the image's box until the texture arrives" {
 
 test "a text preview lays out only the visible lines and notes a cut" {
     let cut = inspector_test_frame(
-        .Some(rbcore.Entry { name: "long.txt", kind: .File, size: 900 }),
+        .Some(bangercore.Entry { name: "long.txt", kind: .File, size: 900 }),
         .Text { lines: inspector_test_lines(200), truncated: true },
         .None,
         400.0,
@@ -134,7 +134,7 @@ test "a text preview lays out only the visible lines and notes a cut" {
     assert inspector_test_node(cut, "cut").is_some()
 
     let whole = inspector_test_frame(
-        .Some(rbcore.Entry { name: "long.txt", kind: .File, size: 900 }),
+        .Some(bangercore.Entry { name: "long.txt", kind: .File, size: 900 }),
         .Text { lines: inspector_test_lines(200), truncated: false },
         .None,
         400.0,
@@ -149,7 +149,7 @@ test "no entry shows the empty state and an entry shows its details" {
     assert inspector_test_node(nothing, "name").is_none()
 
     let message = inspector_test_frame(
-        .Some(rbcore.Entry { name: "notes.bin", kind: .File, size: 12, mode: 420 }),
+        .Some(bangercore.Entry { name: "notes.bin", kind: .File, size: 12, mode: 420 }),
         .Message { text: "binary file" },
         .None,
         400.0,
@@ -164,12 +164,12 @@ test "no entry shows the empty state and an entry shows its details" {
 }
 
 test "a folder preview lists its entries and an empty preview still shows details" {
-    let entries: Vec<rbcore.Entry> = [
-        rbcore.Entry { name: "one", kind: .File },
-        rbcore.Entry { name: "two", kind: .File },
+    let entries: Vec<bangercore.Entry> = [
+        bangercore.Entry { name: "one", kind: .File },
+        bangercore.Entry { name: "two", kind: .File },
     ]
     let folder = inspector_test_frame(
-        .Some(rbcore.Entry { name: "dir", kind: .Dir, size: 2 }),
+        .Some(bangercore.Entry { name: "dir", kind: .Dir, size: 2 }),
         .Dir { entries: entries },
         .None,
         400.0,
@@ -180,7 +180,7 @@ test "a folder preview lists its entries and an empty preview still shows detail
     assert inspector_test_node(folder, "size").is_some()
 
     let plain = inspector_test_frame(
-        .Some(rbcore.Entry { name: "raw", kind: .Other }),
+        .Some(bangercore.Entry { name: "raw", kind: .Other }),
         .Empty,
         .None,
         400.0,

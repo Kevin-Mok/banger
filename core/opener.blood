@@ -1,5 +1,5 @@
 /// Chooses the program that opens a file, from `rifle.conf`.
-namespace rbcore
+namespace bangercore
 
 @derive(Eq, Show)
 pub struct Condition { negate: bool, name: str, arg: str }

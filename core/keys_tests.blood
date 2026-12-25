@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 // Chords, counts and prefixes. Signatures live in `core/keys.blood`.
 

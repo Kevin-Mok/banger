@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 // Helpers. Everything is in memory: no test here touches the disk.
 

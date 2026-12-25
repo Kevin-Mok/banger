@@ -1,20 +1,20 @@
 /// Draws the terminal screen.
-namespace rb
+namespace banger
 
 pub struct Chrome {
     user: str = ""
     host: str = ""
-    console: Option<rbcore.Console> = .None
+    console: Option<bangercore.Console> = .None
     hints: Vec<(str, str)> = []
     message: str = ""
     bad: bool = false
-    progress: Option<rbcore.Progress> = .None
+    progress: Option<bangercore.Progress> = .None
 }
 
 /// Wide enough for the parent column and the current column; below this the screen says so.
 priv fn view_fits(cols: u16, rows: u16) -> bool { cols >= 30u16 && rows >= 6u16 }
 
-pub fn draw(b: rbcore.Browser, p: rbcore.Preview, c: Chrome, mut v: tui.View<Msg>) {
+pub fn draw(b: bangercore.Browser, p: bangercore.Preview, c: Chrome, mut v: tui.View<Msg>) {
     let cols = v.width()
     let rows = v.height()
     if !view_fits(cols, rows) {
@@ -74,7 +74,7 @@ priv fn view_columns(cols: u16) -> (u16, u16, u16) {
 }
 
 /// Draws one column: its error, its empty or loading notice, or the rows the screen holds.
-priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: u16, current: bool, bar: bool) {
+priv fn view_column(mut v: tui.View<Msg>, b: bangercore.Browser, path: str, height: u16, current: bool, bar: bool) {
     match b.columns.get_view(path) {
         .None => ()
         .Some(col) => {
@@ -91,7 +91,7 @@ priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: 
                 }
                 return
             }
-            let first = rbcore.scroll_top(col.cursor, col.top, len, height.to_u64())
+            let first = bangercore.scroll_top(col.cursor, col.top, len, height.to_u64())
             let end = if first + height.to_u64() > len { len } else { first + height.to_u64() }
             for idx in first..end {
                 view_row(mut v, b, col, idx, current, bar)
@@ -101,7 +101,7 @@ priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: 
 }
 
 /// Draws one visible row: icon, name, size and the column's right bar.
-priv fn view_row(mut v: tui.View<Msg>, b: rbcore.Browser, col: rbcore.Column, idx: u64, current: bool, bar: bool) {
+priv fn view_row(mut v: tui.View<Msg>, b: bangercore.Browser, col: bangercore.Column, idx: u64, current: bool, bar: bool) {
     let kind = col.entries[idx].kind
     let dir = col.entries[idx].is_dir()
     let in_visual = current && view_in_visual(b.visual, col.cursor, idx)
@@ -112,7 +112,7 @@ priv fn view_row(mut v: tui.View<Msg>, b: rbcore.Browser, col: rbcore.Column, id
     let bold = dir || (!current && idx == col.cursor)
     let dim = in_visual && b.visual_reverse
     v.row(width: .Fill, height: .fixed(1)) { v =>
-        let icon = rbcore.icon_for(col.entries[idx].name, kind)
+        let icon = bangercore.icon_for(col.entries[idx].name, kind)
         if icon.glyph != 0u32 {
             v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
         }
@@ -128,11 +128,11 @@ priv fn view_row(mut v: tui.View<Msg>, b: rbcore.Browser, col: rbcore.Column, id
 
 /// Draws the preview column. An image keeps the whole area blank so the kitty bytes that
 /// `preview_area` places stay visible.
-priv fn view_preview(mut v: tui.View<Msg>, p: rbcore.Preview, height: u16) {
+priv fn view_preview(mut v: tui.View<Msg>, p: bangercore.Preview, height: u16) {
     match p {
-        rbcore.Preview.Empty => ()
-        rbcore.Preview.Message { text, .. } => v.text_untrusted(text, width: .Fill, height: .fixed(1), cut: .Right)
-        rbcore.Preview.Text { lines, .. } => {
+        bangercore.Preview.Empty => ()
+        bangercore.Preview.Message { text, .. } => v.text_untrusted(text, width: .Fill, height: .fixed(1), cut: .Right)
+        bangercore.Preview.Text { lines, .. } => {
             let shown = if lines.len() > height.to_u64() { height.to_u64() } else { lines.len() }
             for i in 0..shown {
                 if view_line_clean(lines[i]) {
@@ -146,12 +146,12 @@ priv fn view_preview(mut v: tui.View<Msg>, p: rbcore.Preview, height: u16) {
                 }
             }
         }
-        rbcore.Preview.Image { .. } => ()
-        rbcore.Preview.Dir { entries, .. } => {
+        bangercore.Preview.Image { .. } => ()
+        bangercore.Preview.Dir { entries, .. } => {
             let shown = if entries.len() > height.to_u64() { height.to_u64() } else { entries.len() }
             for i in 0..shown {
                 v.row(width: .Fill, height: .fixed(1)) { v =>
-                    let icon = rbcore.icon_for(entries[i].name, entries[i].kind)
+                    let icon = bangercore.icon_for(entries[i].name, entries[i].kind)
                     if icon.glyph != 0u32 {
                         v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
                     }
@@ -175,7 +175,7 @@ priv fn view_in_visual(start_at: Option<u64>, cursor: u64, idx: u64) -> bool {
 }
 
 /// The status line: the console when open, otherwise path, counts, message, progress and hints.
-priv fn view_status(b: rbcore.Browser, c: Chrome) -> str {
+priv fn view_status(b: bangercore.Browser, c: Chrome) -> str {
     let out = std.text.with_capacity(160u64)
     match c.console {
         .Some(con) => {
@@ -234,7 +234,7 @@ priv fn view_status_color(c: Chrome) -> tui.Color {
 }
 
 /// The row count of the current folder, for the status line.
-priv fn view_count(b: rbcore.Browser) -> str {
+priv fn view_count(b: bangercore.Browser) -> str {
     match b.columns.get_view(view_here(b)) {
         .Some(col) => "${col.entries.len()} items",
         .None => ""
@@ -242,7 +242,7 @@ priv fn view_count(b: rbcore.Browser) -> str {
 }
 
 /// The folder the current tab is in.
-priv fn view_here(b: rbcore.Browser) -> str {
+priv fn view_here(b: bangercore.Browser) -> str {
     if b.tab < b.tabs.len() { return b.tabs[b.tab].path.clone() }
     "/"
 }
@@ -264,14 +264,14 @@ priv fn view_join(dir: str, name: str) -> str {
 }
 
 /// The size text for the right of the current column; folders and unloaded sizes stay blank.
-priv fn view_size(e: rbcore.Entry) -> str {
+priv fn view_size(e: bangercore.Entry) -> str {
     if e.is_dir() { return "" }
-    rbcore.human_size(e.size)
+    bangercore.human_size(e.size)
 }
 
 /// Draws every line of a preview span list that still holds a terminal hazard: it takes the
 /// sanitized plain path, so only clean text reaches `View.span`.
-priv fn view_line_clean(line: Vec<rbcore.Span>) -> bool {
+priv fn view_line_clean(line: Vec<bangercore.Span>) -> bool {
     for span in line {
         if terminal.has_term_hazard(span.text) { return false }
     }
@@ -279,20 +279,20 @@ priv fn view_line_clean(line: Vec<rbcore.Span>) -> bool {
 }
 
 /// A whole preview line as plain text, for the sanitized fallback.
-priv fn view_line_text(line: Vec<rbcore.Span>) -> str {
+priv fn view_line_text(line: Vec<bangercore.Span>) -> str {
     let out = std.text.with_capacity(64u64)
     for span in line { out.push(span.text) }
     out
 }
 
 /// `Span.fg` is `0x01RRGGBB`; `0` keeps the terminal's own colour.
-priv fn view_span_color(span: rbcore.Span) -> tui.Color {
+priv fn view_span_color(span: bangercore.Span) -> tui.Color {
     if span.fg == 0u32 { return tui.Color.default() }
     tui.Color.hex(span.fg & 0x00ff_ffffu32)
 }
 
 /// `Icon.color` is `0x01RRGGBB`; `0` keeps the terminal's own colour.
-priv fn view_icon_color(icon: rbcore.Icon) -> tui.Color {
+priv fn view_icon_color(icon: bangercore.Icon) -> tui.Color {
     if icon.color == 0u32 { return tui.Color.default() }
     tui.Color.hex(icon.color & 0x00ff_ffffu32)
 }

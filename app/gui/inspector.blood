@@ -1,9 +1,9 @@
 /// The preview and details on the right.
-namespace rbgui
+namespace bangergui
 
 /// Draws the preview, then the entry's name, kind, size, modified date and permissions.
 /// `e` carries no path, so the panel shows the name; the caller knows the folder.
-pub fn inspector(e: Option<rbcore.Entry>, p: rbcore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>) {
+pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>) {
     v.col("inspector", ui.Box { gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
         match e {
             .None => v.text("empty", "Nothing selected", inspector_muted(mut v))
@@ -67,7 +67,7 @@ priv fn inspector_body<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 /// Style for one span. `ui` has no italic face, so italic is ignored.
-priv fn inspector_span_style<Msg>(mut v: ui.View<Msg>, s: rbcore.Span) -> ui.StyleId {
+priv fn inspector_span_style<Msg>(mut v: ui.View<Msg>, s: bangercore.Span) -> ui.StyleId {
     let face = if s.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
     v.style(ui.Style { color: .Some(ui.Color.from_rgb(inspector_span_color(s.fg), 1.0)), font: ui.Font { face: face } })
 }
@@ -102,7 +102,7 @@ priv fn inspector_shown_lines(total: u64, panel_h: f32) -> u64 {
     std.num.min(std.num.min(total, rows), 500u64)
 }
 
-priv fn inspector_kind_label(k: rbcore.Kind) -> str {
+priv fn inspector_kind_label(k: bangercore.Kind) -> str {
     match k {
         .File => "File"
         .Dir => "Folder"
@@ -114,11 +114,11 @@ priv fn inspector_kind_label(k: rbcore.Kind) -> str {
 }
 
 /// Folder size is an item count, file size is bytes.
-priv fn inspector_size_text(e: rbcore.Entry) -> str {
+priv fn inspector_size_text(e: bangercore.Entry) -> str {
     if e.is_dir() {
         if e.size == 1 { "1 item" } else { "${e.size} items" }
     } else {
-        rbcore.human_size(e.size)
+        bangercore.human_size(e.size)
     }
 }
 

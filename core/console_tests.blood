@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 fn line(text: str, cursor: u64) -> Console {
     Console { text: text.clone(), cursor: cursor }

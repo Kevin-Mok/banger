@@ -1,6 +1,6 @@
 /// Image textures for the window. At most 256 MiB.
 /// The pool never reads files: a background loader decodes what `next` asks for and calls `offer`.
-namespace rbgui
+namespace bangergui
 
 const POOL_LIMIT: u64 = 268435456u64
 const POOL_UPLOADS: u64 = 4u64

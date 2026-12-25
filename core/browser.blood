@@ -1,5 +1,5 @@
 /// Movement, marks, tabs and history.
-namespace rbcore
+namespace bangercore
 
 /// Larger steps are clamped so `0 - delta` can never overflow.
 const STEP_LIMIT: i64 = 1099511627776

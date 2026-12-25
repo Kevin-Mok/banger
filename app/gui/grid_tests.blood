@@ -1,4 +1,4 @@
-namespace rbgui
+namespace bangergui
 
 // The grid draws from plain values, so every case builds its folder from names
 // and kinds instead of touching the disk.
@@ -11,7 +11,7 @@ priv struct GridTestDir {
 
 priv struct GridTestApp {
     names: Vec<str> = []
-    kinds: Vec<rbcore.Kind> = []
+    kinds: Vec<bangercore.Kind> = []
     cursor: u64 = 0
     marked: Vec<str> = []
     visual: Option<u64> = .None
@@ -24,19 +24,19 @@ priv struct GridTestApp {
     priv last: u64 = 0
 }
 
-priv fn grid_test_browser(a: GridTestApp) -> rbcore.Browser {
+priv fn grid_test_browser(a: GridTestApp) -> bangercore.Browser {
     let here = "/root"
-    let entries: Vec<rbcore.Entry> = []
+    let entries: Vec<bangercore.Entry> = []
     for i in 0..a.names.len() {
-        entries.push(rbcore.Entry {
+        entries.push(bangercore.Entry {
             name: a.names[i].clone()
             kind: a.kinds[i]
         })
     }
     let loaded = if a.state == 1u8 { false } else { true }
     let error = if a.state == 2u8 { "Permission denied" } else { "" }
-    let b = rbcore.Browser.new(here.clone(), rbcore.ListOptions {})
-    b.columns.insert(here.clone(), rbcore.Column {
+    let b = bangercore.Browser.new(here.clone(), bangercore.ListOptions {})
+    b.columns.insert(here.clone(), bangercore.Column {
         path: here.clone()
         entries: move entries
         cursor: a.cursor
@@ -51,12 +51,12 @@ priv fn grid_test_browser(a: GridTestApp) -> rbcore.Browser {
     match a.folder {
         .None => ()
         .Some(folder) => {
-            let photos: Vec<rbcore.Entry> = []
+            let photos: Vec<bangercore.Entry> = []
             for i in 0..folder.images.len() {
-                photos.push(rbcore.Entry { name: folder.images[i].clone(), kind: .File })
+                photos.push(bangercore.Entry { name: folder.images[i].clone(), kind: .File })
             }
             let path = std.path.join(here, folder.name.clone())
-            b.columns.insert(path.clone(), rbcore.Column {
+            b.columns.insert(path.clone(), bangercore.Column {
                 path: path.clone()
                 entries: move photos
                 loaded: folder.loaded
@@ -214,7 +214,7 @@ test "grid selects on a click and opens on a double click" {
 
 test "grid draws only the visible rows of 100,000 entries" {
     let names: Vec<str> = []
-    let kinds: Vec<rbcore.Kind> = []
+    let kinds: Vec<bangercore.Kind> = []
     for i in 0..100000u64 {
         names.push("f${i}.txt")
         kinds.push(.File)

@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 test "a folder entry is a folder" { assert Entry { name: "a", kind: .Dir }.is_dir() }
 

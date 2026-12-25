@@ -1,5 +1,5 @@
 /// Highlighted code, JSON and Markdown.
-namespace rbcore
+namespace bangercore
 
 @derive(Copy, Eq, Show)
 pub enum Tool { Bjq, Bmd, Bbat, Bat, Plain }

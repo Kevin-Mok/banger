@@ -1,5 +1,5 @@
 /// Every colour and size in the window, from Fondly.
-namespace rbgui
+namespace bangergui
 
 pub const BG: u32 = 0x0e0f11
 pub const SURFACE: u32 = 0x16181b

@@ -1,5 +1,5 @@
 /// Lists and sorts folders.
-namespace rbcore
+namespace bangercore
 
 /// Entries are read in one metadata call each. A file that vanishes mid-listing is skipped.
 pub fn list_dir(path: str, o: ListOptions) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {

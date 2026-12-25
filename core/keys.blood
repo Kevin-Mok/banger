@@ -1,5 +1,5 @@
 /// Key chords, counts and prefixes.
-namespace rbcore
+namespace bangercore
 
 /// `Key.code` values no host can send. They only appear in configuration chords:
 /// `<any>` captures the key pressed in its place, and `<allow_quantifiers>` is the

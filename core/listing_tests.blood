@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 fn file_at(move name: str, size: u64, mtime: i64) -> Entry {
     Entry { name: name, kind: .File, size: size, mtime_ns: mtime }
@@ -89,7 +89,7 @@ test "ctime order uses the change time, newest first" {
 
 test "atime order is newest first and reverse flips it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-atime-order")?;
+        let root = fresh_root("banger-list-atime-order")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "a"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "b"), "x")?;
@@ -134,7 +134,7 @@ test "folders are mixed in when dirs_first is off" {
 
 test "dotfiles are hidden by default" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-hidden")?;
+        let root = fresh_root("banger-list-hidden")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "v"), "x")?;
@@ -144,7 +144,7 @@ test "dotfiles are hidden by default" {
 
 test "show_hidden lists dotfiles and marks them hidden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-shown")?;
+        let root = fresh_root("banger-list-shown")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
         let es = list_dir(root.clone(), ListOptions { show_hidden: true })?;
@@ -154,7 +154,7 @@ test "show_hidden lists dotfiles and marks them hidden" {
 
 test "hidden_re hides matching names" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-re")?;
+        let root = fresh_root("banger-list-re")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "keep"), "x")?;
@@ -164,7 +164,7 @@ test "hidden_re hides matching names" {
 
 test "filter keeps only names that contain the text" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-filter")?;
+        let root = fresh_root("banger-list-filter")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "xaby"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "q"), "x")?;
@@ -174,7 +174,7 @@ test "filter keeps only names that contain the text" {
 
 test "a broken link is LinkBroken and a file link is LinkFile" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-links")?;
+        let root = fresh_root("banger-list-links")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "real"), "x")?;
         std.sys.Fs.symlink("/no/such/target", std.path.join(root.clone(), "dangling"))?;
@@ -187,7 +187,7 @@ test "a broken link is LinkBroken and a file link is LinkFile" {
 
 test "a folder entry reports size 0 and is not counted" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-dirsize")?;
+        let root = fresh_root("banger-list-dirsize")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.Fs.make_dir_all(std.path.join(root.clone(), "sub"))?;
         std.sys.write_text(std.path.join(root.clone(), "sub/a"), "x")?;
@@ -198,7 +198,7 @@ test "a folder entry reports size 0 and is not counted" {
 
 test "a missing folder is an error" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-missing")?;
+        let root = fresh_root("banger-list-missing")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         let r = try list_dir(std.path.join(root.clone(), "nope"), ListOptions {});
         assert r.is_err()
@@ -207,7 +207,7 @@ test "a missing folder is an error" {
 
 test "count_items counts the entries of a folder" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-count")?;
+        let root = fresh_root("banger-list-count")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "a"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "b"), "x")?;
@@ -233,7 +233,7 @@ test "human_size prints megabytes" {
 
 test "hidden_re alone decides, so a dotfile stays visible when it does not match" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-re-dot")?;
+        let root = fresh_root("banger-list-re-dot")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
@@ -244,7 +244,7 @@ test "hidden_re alone decides, so a dotfile stays visible when it does not match
 
 test "show_hidden lists names that hidden_re matches and marks them hidden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-re-show")?;
+        let root = fresh_root("banger-list-re-show")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
         std.sys.write_text(std.path.join(root.clone(), "keep"), "x")?;
@@ -255,7 +255,7 @@ test "show_hidden lists names that hidden_re matches and marks them hidden" {
 
 test "a link to a file with no read permission is a LinkFile" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-noperm")?;
+        let root = fresh_root("banger-list-noperm")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         let target = std.path.join(root.clone(), "secret");
         std.sys.write_text(target.clone(), "x")?;
@@ -272,7 +272,7 @@ test "a link to a file with no read permission is a LinkFile" {
 
 test "a link to a FIFO is a LinkFile and does not hang" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-fifo")?;
+        let root = fresh_root("banger-list-fifo")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         let fifo = std.path.join(root.clone(), "pipe");
         let mk = std.sys.command("mkfifo")
@@ -292,7 +292,7 @@ test "a link to a FIFO is a LinkFile and does not hang" {
 
 test "a symlink loop is LinkBroken and does not fail the folder" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-loop")?;
+        let root = fresh_root("banger-list-loop")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         std.sys.Fs.symlink("b", std.path.join(root.clone(), "a"))?;
         std.sys.Fs.symlink("a", std.path.join(root.clone(), "b"))?;
@@ -316,7 +316,7 @@ test "human_size rounds up to the next unit at the edge" {
 
 test "read_atimes reads access times in order and marks a vanished file -1" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = fresh_root("rb-list-atime")?;
+        let root = fresh_root("banger-list-atime")?;
         defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
         let a = std.path.join(root.clone(), "a");
         let c = std.path.join(root.clone(), "c");

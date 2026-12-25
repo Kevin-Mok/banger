@@ -1,5 +1,5 @@
 /// Changes files on disk. Never overwrites unless the operation says so.
-namespace rbcore
+namespace bangercore
 
 @derive(Eq, Show)
 pub struct Progress { done: u64, total: u64, path: str }
@@ -49,13 +49,13 @@ priv fn free_target(target: str) -> str needs { std.sys.Fs } fails { std.sys.IoE
     }
 }
 
-/// The first free `.rb-copy-N` beside `dst`. Short, so a 255-byte name still fits. Never an existing name.
+/// The first free `.banger-copy-N` beside `dst`. Short, so a 255-byte name still fits. Never an existing name.
 priv fn free_temp(dst: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = try { std.path.parent(dst.clone())? } catch {
         std.NotFound { .. } => fail std.sys.io(std.sys.IoKind.Invalid, dst),
     }
     loop (k: u64 = 0) {
-        let c = std.path.join(dir, ".rb-copy-${k}")
+        let c = std.path.join(dir, ".banger-copy-${k}")
         if !lexists(c.clone())? { break c }
         continue(k + 1)
     }

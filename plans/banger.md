@@ -1,19 +1,19 @@
-# ranger-blood: ranger in Blood, with fast images and an optional window
+# banger: ranger in Blood, with fast images and an optional window
 
-Workers: read `prompts/ranger-blood-card.md` first. Your card ID is in your launch message.
+Workers: read `prompts/banger-card.md` first. Your card ID is in your launch message.
 
 ## Context
 
 Ranger does the job but starts slowly (`ranger --version` alone took 485-546 ms here, 3 runs) and shows images late.
 The goal is a native replacement, written in Blood:
 
-- **`rb`**: a terminal file manager with ranger's three columns. It reads the live ranger config, so every keybind stays the same. Large folders and image previews appear at once.
-- **`rb-gui`** (also `rb --gui`): the same program in a window. Favorites sidebar, then folders left to right, with the same keys and Fondly's look.
+- **`banger`**: a terminal file manager with ranger's three columns. It reads the live ranger config, so every keybind stays the same. Large folders and image previews appear at once.
+- **`banger-gui`** (also `banger --gui`): the same program in a window. Favorites sidebar, then folders left to right, with the same keys and Fondly's look.
 - **`blood-tui` skill**: a reusable base for later Blood CLI and TUI apps.
 
 **Decided by Kevin:** Blood's own `tui` package (not OpenTUI). Blood's own `ui` package (not Rune). TUI, GUI and skill in one swarm. MIT license. Syntax highlighting for code previews, with `bjq` for JSON. As many parallel eco workers as allowed, with Claude orchestrating.
 
-**Where this plan lives:** plan mode allows only this file. Step 1 after approval copies it to `/home/kevin/coding/ranger-blood/plans/ranger-blood.md` and commits it. That folder is empty and not yet a Git repository.
+**Where this plan lives:** plan mode allows only this file. Step 1 after approval copies it to `/home/kevin/coding/ranger-blood/plans/banger.md` and commits it. That folder is empty and not yet a Git repository.
 
 ## Facts checked on this machine (2026-12-24)
 
@@ -59,7 +59,7 @@ No Blood file manager turned up in a GitHub search.
 
 | File | How |
 |---|---|
-| PNG | Kitty reads the file by path. Nothing is decoded in `rb` |
+| PNG | Kitty reads the file by path. Nothing is decoded in `banger` |
 | JPEG, WebP, GIF, BMP | Shared thumbnail cache if fresh, otherwise decode with Blood `image`, turn upright, cache |
 | HEIC, video, PDF | `heif-convert`, `ffmpeg` (halfway frame), `pdftoppm` page 1, into the cache |
 | JSON | `bjq -C .` up to 2 MiB, otherwise `bbat` |
@@ -75,7 +75,7 @@ No Blood file manager turned up in a GitHub search.
 
 **Two deliberate differences from ranger**
 - `:delete` moves to Trash with `gio trash`, after a prompt. Ranger deletes for good. `:delete!` does that here, and always asks.
-- `eval` runs only the known patterns. `rb --check-config` lists any line it cannot run.
+- `eval` runs only the known patterns. `banger --check-config` lists any line it cannot run.
 
 **Limits in version 1:** images need kitty outside tmux. No right-click menus. X11 only is tested.
 
@@ -83,20 +83,20 @@ No Blood file manager turned up in a GitHub search.
 
 | Measure | Limit |
 |---|---|
-| `rb` start to first frame, 155-PNG screenshots folder | 50 ms |
+| `banger` start to first frame, 155-PNG screenshots folder | 50 ms |
 | `/usr/bin` (3,459 entries) listed and sorted by date | 50 ms |
 | Generated 100,000-file folder, first screen | 300 ms |
 | Key press to frame written, 95th percentile | 8 ms |
 | Preloaded image swap, key press to bytes written | 10 ms |
 | Code preview, 120 lines | 30 ms |
-| `rb-gui` start to first frame | 300 ms |
+| `banger-gui` start to first frame | 300 ms |
 
 ## Contract
 
 Bootstrap commits these as `core/types.blood`, plus a stub for every signature in the cards. **The committed files win over this plan.** Blood syntax below is unverified until `blood check` passes on it.
 
 ```blood
-namespace rbcore
+namespace bangercore
 
 @derive(Copy, Eq, Show) pub enum Kind { File, Dir, LinkFile, LinkDir, LinkBroken, Other }
 @derive(Copy, Eq, Show) pub enum SortKey { Natural, Basename, Size, Mtime, Ctime, Atime, Type, Extension, Random }
@@ -145,12 +145,12 @@ pub struct Browser {
 }
 ```
 
-Packages: `core/` (`rbcore`), `app/tui/` (`rb`), `app/gui/` (`rbgui`). `rb` never links the GPU libraries; `rb --gui` starts `rb-gui`.
+Packages: `core/` (`bangercore`), `app/tui/` (`banger`), `app/gui/` (`bangergui`). `banger` never links the GPU libraries; `banger --gui` starts `banger-gui`.
 
 ## Orchestrator steps (Claude, not a worker)
 
 **`bootstrap`**, before any worker starts:
-1. `git init`, copy this plan and the prompt below into `plans/` and `prompts/`, commit `docs(plan): add ranger-blood`. Later commits stay local. **Ask user** before creating a remote or pushing.
+1. `git init`, copy this plan and the prompt below into `plans/` and `prompts/`, commit `docs(plan): add banger`. Later commits stay local. **Ask user** before creating a remote or pushing.
 2. **Ask user** to run `! sudo apt install clang-19 lld-19`. If declined, `conda create -y -p ~/.local/share/blood-clang -c conda-forge clang lld` builds the core and TUI. That recipe made today's `/tmp` compiler. The GUI cards then wait.
 3. **Ask user**, then run Blood's `tools/install/install.sh` for 0.0.22 (installs in `~/.blood`, checks SHA-256).
 4. Download `wgpu-native` v29.0.1.1 to `~/.local/share/wgpu-native`, check its published digest, write `scripts/cc` from Blood's `pkg/ui/README.md`.
@@ -239,7 +239,7 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 - Tests (12): exact bytes for each call, wide, tall and small images never scale up or overflow, ring eviction frees.
 
 **`tui-view`**: draw the terminal screen. File `app/tui/view.blood`. Commit `feat(tui): draw the browser`.
-- `pub fn draw(b: rbcore.Browser, p: rbcore.Preview, c: Chrome, mut v: tui.View<Msg>)`, `pub fn preview_area(cols: u16, rows: u16) -> ui.tokens.Area`, with `Chrome { user: str, host: str, console: Option<rbcore.Console>, hints: Vec<(str, str)>, message: str, bad: bool, progress: Option<rbcore.Progress> }`
+- `pub fn draw(b: bangercore.Browser, p: bangercore.Preview, c: Chrome, mut v: tui.View<Msg>)`, `pub fn preview_area(cols: u16, rows: u16) -> ui.tokens.Area`, with `Chrome { user: str, host: str, console: Option<bangercore.Console>, hints: Vec<(str, str)>, message: str, bad: bool, progress: Option<bangercore.Progress> }`
 - Colors come from `tui.Color.ansi(n)` or stay unset, so the terminal's palette applies. Only the selected row has a background.
 - Names go through `text_untrusted`. Long names shorten in the middle and keep the extension.
 - Tests (12, `tui.TestApp`): 3 columns at 160x45, 2 at 70 wide, "too small" at 20x5, marks, empty and denied folders, wide characters, 100,000 entries draw only visible rows.
@@ -249,13 +249,56 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 - At most 256 MiB, oldest unseen freed first, at most 4 uploads a frame, visible tiles first.
 - Tests (10).
 
-**`gui-sidebar`**: `app/gui/sidebar.blood`, `pub fn sidebar(places: Vec<rbcore.Place>, here: str, mut v: ui.View<Msg>)`. Groups, icons, free space, current place highlighted. Tests (6). Commit `feat(gui): add sidebar`.
+**`gui-sidebar`**: `app/gui/sidebar.blood`, `pub fn sidebar(places: Vec<bangercore.Place>, here: str, mut v: ui.View<Msg>)`. Groups, icons, free space, current place highlighted. Tests (6). Commit `feat(gui): add sidebar`.
 
-**`gui-columns`**: `app/gui/columns.blood`, `pub fn columns(b: rbcore.Browser, mut v: ui.View<Msg>)` and `pub fn list(b: rbcore.Browser, mut v: ui.View<Msg>)`. Uses `v.list` so only visible rows are laid out. List view has Name, Size, Modified; a header click sorts. Tests (8). Commit `feat(gui): add columns and list`.
+**`gui-columns`**: `app/gui/columns.blood`, `pub fn columns(b: bangercore.Browser, mut v: ui.View<Msg>)` and `pub fn list(b: bangercore.Browser, mut v: ui.View<Msg>)`. Uses `v.list` so only visible rows are laid out. List view has Name, Size, Modified; a header click sorts. Tests (8). Commit `feat(gui): add columns and list`.
 
-**`gui-grid`**: `app/gui/grid.blood`, `pub fn grid(b: rbcore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>)` and `pub fn mosaic(n: u64, w: f32, h: f32) -> Vec<ui.Rect>`. Folder tiles show up to 5 photos, as in Fondly's `src/mosaic.rs`. Tests (10): mosaics for 0 to 5 photos fill the tile without overlap. Commit `feat(gui): add photo grid`.
+**`gui-grid`**: `app/gui/grid.blood`, `pub fn grid(b: bangercore.Browser, pool: ImagePool, tile: f32, mut v: ui.View<Msg>)` and `pub fn mosaic(n: u64, w: f32, h: f32) -> Vec<ui.Rect>`. Folder tiles show up to 5 photos, as in Fondly's `src/mosaic.rs`. Tests (10): mosaics for 0 to 5 photos fill the tile without overlap. Commit `feat(gui): add photo grid`.
 
-**`gui-inspector`**: `app/gui/inspector.blood`, `pub fn inspector(e: Option<rbcore.Entry>, p: rbcore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>)`. Image or highlighted text, then path, size, dates, permissions. Tests (6). Commit `feat(gui): add inspector`.
+**`gui-inspector`**: `app/gui/inspector.blood`, `pub fn inspector(e: Option<bangercore.Entry>, p: bangercore.Preview, image: Option<ui.ImageId>, mut v: ui.View<Msg>)`. Image or highlighted text, then path, size, dates, permissions. Tests (6). Commit `feat(gui): add inspector`.
+
+### Wave 3a: parts of the apps that need nothing unmerged
+
+Each file is new, so there is no stub. Each worker makes the file and its `_tests.blood`.
+
+**`cli-args`**: the command line. File `app/tui/cli.blood`. Commit `feat(tui): read command line options`.
+- `pub struct Args { path: str, selectfile: str, choosefile: str, choosedir: str, cmds: Vec<str>, gui: bool, check_config: bool, list: bool, json: bool }`, `pub enum Parsed { Run { args: Args }, Print { text: str }, Bad { text: str } }`, `pub fn parse_args(argv: Vec<str>) -> Parsed`, `pub fn list_json(es: Vec<bangercore.Entry>) -> str`, `pub fn list_text(es: Vec<bangercore.Entry>) -> str`, `pub fn config_report(c: bangercore.Config, json: bool) -> str`
+- Flags: `[PATH]`, `--selectfile=F`, `--choosefile=F`, `--choosedir=F`, `--cmd=C` (repeats), `--gui`, `--check-config`, `--list`, `--json`, `--help`, `--version`. Each value also works as the next word. `--` ends options. `--json` needs `--list` or `--check-config`. A mistake gives `Bad` with one line that says how to fix it. Text output drops control characters from names; JSON escapes them.
+- Tests (14).
+
+**`search-rules`**: ranger's `scout`. File `core/scout.blood`. Commit `feat(core): search and filter like scout`.
+- `pub struct Scout { auto_open: bool, open_on_enter: bool, filter: bool, glob: bool, ignore_case: bool, keep_open: bool, letters: bool, mark: bool, unmark: bool, permanent: bool, regex: bool, smart_case: bool, as_you_type: bool, invert: bool, pattern: str }`, `pub fn parse_scout(rest: str) -> Scout`, `pub fn scout_matches(s: Scout, names: Vec<str>) -> Vec<bool>`, `pub struct ScoutResult { filter: Option<str>, open: bool, close: bool, found: u64 }`, `pub fn run_scout(mut b: Browser, s: Scout, entered: bool) -> ScoutResult`
+- Flags are listed in `docs/ranger-behavior.md`. A pattern may hold spaces. A broken regular expression matches nothing and never crashes. `run_scout` moves the cursor to the first match at or after it, and marks or unmarks matches.
+- Tests (16), with the live aliases `-prt`, `-aeit`, `-mr`, `-Mr`, `-rs`, `-rts`, `-aefklst`.
+
+**`launch-plan`**: how to open files. File `core/launch.blood`. Commit `feat(core): plan how files open`.
+- `pub struct Launch { line: str, args: Vec<str>, fork: bool, pager: bool, wait: bool, terminal: bool, silent: bool }` (`line` runs as `sh -c LINE banger ARG...`), `pub fn plan_open(rules: Vec<Rule>, paths: Vec<str>, mime: str, app: str, c: OpenContext) -> Option<Launch>`, `pub fn plan_shell(line: str, flags: str) -> Launch`, `pub fn rifle_tools(rules: Vec<Rule>) -> Vec<str>`, `pub fn found_tools(names: Vec<str>, path_env: str) -> Set<str> needs { std.sys.Fs }`, `pub fn mime_of(path: str) -> str needs { std.sys.Process }`
+- `app` is empty (first rule that fits), a number (that entry), a label, or a program name with rifle flags such as `evince f`. Rifle flags `f r t` and shell flags `-f -p -s -w -t`; an uppercase flag turns the lowercase one off. `mime_of` runs `file --mime-type -b -L --` and stops after 2 s.
+- File names only ever reach the shell as `"$@"` arguments. Tests (16) run a hostile name through a real `sh` in a TempDir.
+
+**`user-data`**: tags, history and copied text. File `core/userdata.blood`. Commit `feat(core): keep tags and history`.
+- `pub fn load_tags(text: str) -> Map<str, str>`, `pub fn tags_text(tags: Map<str, str>) -> str`, `pub fn save_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }` (atomic, keeps the mode, follows a symlink), `pub fn load_history(text: str, max: u64) -> Vec<str>`, `pub fn history_text(lines: Vec<str>, max: u64) -> str`, `pub fn yank_text(what: str, paths: Vec<str>) -> str`, `pub fn copy_text(text: str) needs { std.sys.Process } fails { std.sys.IoError }`
+- The `tagged` format is one path a line for the tag `*`, or `X:path` for another tag. Unknown lines are kept. `yank_text` handles `path`, `name`, `dir`, `name_without_extension`. `copy_text` feeds `xclip -selection clipboard` or `xsel -b` through standard input; tests replace the process.
+- Banger keeps its own copies in `~/.local/share/banger`; ranger's files are only read. Tests (14).
+
+**`bulk-rename`**: rename many files in an editor. File `core/bulkrename.blood`. Commit `feat(core): rename many files at once`.
+- `pub fn rename_list(paths: Vec<str>) -> str`, `pub struct RenamePlan { ops: Vec<Op>, problems: Vec<str> }`, `pub fn plan_renames(paths: Vec<str>, edited: str) -> RenamePlan`
+- One name a line. A changed line count, an empty name, two equal targets, a `/` in a name, or a name with a newline in the source is a problem, and then `ops` is empty. Swaps and cycles (`a` to `b`, `b` to `a`) go through one short temporary name. The order never overwrites a file that has yet to move.
+- Tests (14), which also run the plan with `run_op` in a TempDir.
+
+**`gui-chrome`**: the bars of the window. File `app/gui/chrome.blood`. Commit `feat(gui): add the bars`.
+- `pub struct Bars { can_back: bool, can_forward: bool, console: Option<bangercore.Console>, hints: Vec<(str, str)>, message: str, bad: bool, question: str, progress: Option<bangercore.Progress>, free: Option<u64> }`, `pub fn top_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>)`, `pub fn bottom_bar(b: bangercore.Browser, s: Bars, mut v: ui.View<Msg>)`
+- Top: back, forward, the path as parts that each send `Msg.Go`, tabs when there are 2 or more, and buttons for columns, list and grid. Bottom: the question, else the console with its cursor, else message, progress, item count, size of the marked files, free space. Buttons send `Msg.Run { command }` with a ranger command, or `Msg.View`.
+- Tests (10).
+
+**`tui-overlays`**: pager, key hints, tasks and program list. File `app/tui/overlays.blood`. Commit `feat(tui): add pager and overlays`.
+- `pub struct Pager { title: str, lines: Vec<Vec<bangercore.Span>>, top: u64, left: u64 }`, `pub fn Pager.apply(mut p: Pager, command: str, page: u64) -> bool` (`pager_move` forms and `pager_close`; true means close), `pub fn draw_pager(p: Pager, mut v: tui.View<Msg>)`, `pub fn draw_hints(hints: Vec<(str, str)>, mut v: tui.View<Msg>)`, `pub struct TaskRow { title: str, progress: bangercore.Progress, failed: str }`, `pub fn draw_tasks(rows: Vec<TaskRow>, cursor: u64, mut v: tui.View<Msg>)`, `pub fn draw_choices(rows: Vec<bangercore.Choice>, mut v: tui.View<Msg>)`
+- Only visible lines are drawn. Text from files and tools cannot inject escape codes. Hints use as many columns as fit and say how many are left out.
+- Tests (12).
+
+**`make-fixtures`**: generated folders for checks. File `scripts/make-fixtures` (Bash). Commit `test: generate fixture folders`.
+- `scripts/make-fixtures DIR [--small|--large]`, `--help`, `--self-test`. Refuses a `DIR` that exists and is not empty. Makes 155 valid PNG screenshots of 1920x1080 with different pictures, a folder with 3,459 entries, with `--large` one with 100,000 empty files, one sample each of `py json md lua rs sh`, JPEGs with all 8 EXIF orientations, a short video, a PDF of 12 pages, a zip, and hostile names (spaces, quotes, `;`, leading `-`, newline, `%s`, wide characters, 255 bytes), a broken link, a link loop and a FIFO. The same input always gives the same files. Skips a sample whose tool is missing and says so.
+- `--self-test` makes the small set in a temporary folder, checks counts and formats with `file`, removes it, and prints `PASS make-fixtures N checks`. The done-check is `scripts/make-fixtures --self-test`, with `shellcheck` clean if it is installed. `--small` finishes in 30 s.
 
 ### Wave 3: join the parts (needs waves 1 and 2 merged)
 
@@ -270,15 +313,15 @@ Every card: edit only its file and the sibling `_tests.blood`. Write the listed 
 
 **`tui-app`** (after the two above): `app/tui/main.blood`, `app/tui/cli.blood`. Own loop with `rt.poll_host`, `rt.paint_with_canvas`, `rt.commit`, `rt.flush`, then image bytes through `Host.write`. Call `rt.set_theme(tui.Theme {})`: the default theme paints a dark background over the wallpaper. For `$EDITOR` and shell commands: close the host, run the child, open a fresh host and `Runtime`. Flags: `[PATH]`, `--selectfile`, `--choosefile`, `--choosedir`, `--cmd`, `--gui`, `--check-config`, `--list --json`, `--help`, `--version`. Tests (12). Commit `feat(tui): add rb`.
 
-**`gui-app`** (after the first two): `app/gui/main.blood`, `app/gui/theme.blood`. `ui.app.Runner` window, keys through the same `KeyMap` and `dispatch`, `--headless-render OUT.png`. Shell commands open in `kitty`. Tests (8). Commit `feat(gui): add rb-gui`.
+**`gui-app`** (after the first two): `app/gui/main.blood`, `app/gui/theme.blood`. `ui.app.Runner` window, keys through the same `KeyMap` and `dispatch`, `--headless-render OUT.png`. Shell commands open in `kitty`. Tests (8). Commit `feat(gui): add banger-gui`.
 
 ### Wave 4: prove and ship
 
 **`bench`**: `scripts/bench`, `scripts/make-fixtures`. Prints each target, the measured value and PASS or FAIL, with `--json`. Commit `test: add performance checks`.
 
-**`install-docs`**: `scripts/install`, `README.md`, `packaging/ranger-blood.desktop`. Installs to `~/.local/bin` without `sudo` and has `--uninstall`. It never touches the `r` or `ranger` aliases or the i3 config. Commit `docs: add install and readme`.
+**`install-docs`**: `scripts/install`, `README.md`, `packaging/banger.desktop`. Installs to `~/.local/bin` without `sudo` and has `--uninstall`. It never touches the `r` or `ranger` aliases or the i3 config. Commit `docs: add install and readme`.
 
-**`key-parity`** (orchestrator): run the real ranger in a private tmux with a temp data folder, dump its key table through `--cmd`, and compare it with `rb --check-config --json`. Every live bind must match. The dump method is unverified.
+**`key-parity`** (orchestrator): run the real ranger in a private tmux with a temp data folder, dump its key table through `--cmd`, and compare it with `banger --check-config --json`. Every live bind must match. The dump method is unverified.
 
 ## Swarm schedule
 
@@ -304,10 +347,10 @@ Nineteen independent cards make 10 workers faster than 5: no card in waves 1 and
 
 ## Worker prompt
 
-Saved as `prompts/ranger-blood-card.md`. `{{CARD}}` is the card ID in the launch message.
+Saved as `prompts/banger-card.md`. `{{CARD}}` is the card ID in the launch message.
 
 ```prompt
-Do card {{CARD}} from plans/ranger-blood.md, and nothing else.
+Do card {{CARD}} from plans/banger.md, and nothing else.
 
 1. In the plan, read: Facts, Design, Contract, the "Worker cards" rules, and card {{CARD}}. Then read core/types.blood, your stub file, and docs/ranger-behavior.md if your card names it. Then read .agents/skills/blood-tui/SKILL.md and its references/traps.md.
 2. Edit only the card's files and their sibling _tests.blood files. The signatures are fixed. If one cannot work, stop and report why.
@@ -343,15 +386,15 @@ Drafted here in `.agents/skills/blood-tui/`, because linux-config takes a skill 
 ## Verification (end to end)
 
 1. `scripts/vendor`, then `blood check`, `blood lint` and `blood test`, each with `core app/tui app/gui`: all pass. Without names they also cover Blood's own packages in `pkg/`.
-2. `rb --check-config`: every live bind loads, `0 unsupported`. `key-parity` agrees with ranger.
+2. `banger --check-config`: every live bind loads, `0 unsupported`. `key-parity` agrees with ranger.
 3. `scripts/bench`: every row PASS, or reported as missed with its number.
 4. In a real kitty window: open the screenshots folder, hold `j` through 50 images, and screenshot it. Then `5j`, `gg`, `G`, `yy`, `pp`, `dD`, `fcf`, `gt` on generated files.
 5. Preview one `py`, `json`, `md`, `lua`, `rs`, `sh` file; each is colored.
-6. `rb-gui --headless-render` in all three views, compared by eye with the two reference pictures. Then drive the real window with keys.
+6. `banger-gui --headless-render` in all three views, compared by eye with the two reference pictures. Then drive the real window with keys.
 7. After quitting, `stty -a` shows `icanon` and `echo`, and no image stays on screen.
-8. Kevin uses `rb` beside ranger. `r` and `ranger` stay as they are until Kevin says otherwise.
+8. Kevin uses `banger` beside ranger. `r` and `ranger` stay as they are until Kevin says otherwise.
 
-**Rollback:** `scripts/install --uninstall`. Ranger and its config are never changed. Outside its own files, `rb` writes only ranger's `bookmarks` and the shared thumbnail cache.
+**Rollback:** `scripts/install --uninstall`. Ranger and its config are never changed. Outside its own files, `banger` writes only ranger's `bookmarks` and the shared thumbnail cache.
 
 ## Risks
 
@@ -385,7 +428,7 @@ Adopt **latency budget** first: it turns "nice and fast" into something the swar
 
 ### State on 2026-12-24 18:00 (stopped by Kevin)
 
-Merged: `places`, `console-line`, `command-parser`, `kitty-images`. The rest of wave 1 is on `ranger-blood-CARD` branches, unmerged. No retry below has landed.
+Merged: `places`, `console-line`, `command-parser`, `kitty-images`. The rest of wave 1 is on `banger-CARD` branches, unmerged. No retry below has landed.
 
 | Card | Left to do |
 |---|---|

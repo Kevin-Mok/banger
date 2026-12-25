@@ -1,7 +1,7 @@
-/// `rb-gui`: ranger-blood in a window.
-namespace rbgui
+/// `banger-gui`: banger in a window.
+namespace bangergui
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { std.sys.Stdio.eprintln("rb-gui: not built yet") }
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("banger-gui: not built yet") }
     1
 }

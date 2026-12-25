@@ -1,6 +1,6 @@
-/// `rbcore`: everything the terminal and window versions share. No drawing code.
+/// `bangercore`: everything the terminal and window versions share. No drawing code.
 Package {
-    name: "rbcore"
+    name: "bangercore"
     version: "0.1.0"
     deps: [
         Dep { name: "ansi" }

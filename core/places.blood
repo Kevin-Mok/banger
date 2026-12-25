@@ -1,5 +1,5 @@
 /// Bookmarks and drives.
-namespace rbcore
+namespace bangercore
 
 /// `free` is bytes, for drives only.
 @derive(Eq, Show)

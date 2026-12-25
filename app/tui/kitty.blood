@@ -1,5 +1,5 @@
 /// Kitty graphics protocol. Kitty reads PNG files itself, so nothing is decoded here.
-namespace rb
+namespace banger
 
 /// The images Kitty holds, oldest first. At most 5.
 pub struct ImageRing { priv paths: Vec<str>, priv ids: Vec<u32>, priv next: u32 }

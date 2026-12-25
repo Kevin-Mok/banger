@@ -11,7 +11,7 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; --check-only) only=1; shift ;; esac
 card=$1 file=$2 min=$3; shift 3
 start=$PWD
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
-tree=$root/.worktrees/ranger-blood-$card branch=ranger-blood-$card
+tree=$root/.worktrees/banger-$card branch=banger-$card
 no() { echo "REFUSED $card: $1" >&2; exit 1; }
 [ -d "$tree" ] || no "no worktree $tree"
 [ "$(git branch --show-current)" = main ] || no "run this from the main checkout, on main"

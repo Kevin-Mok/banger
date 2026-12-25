@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 /// All span text of one line, joined in order.
 priv fn textprev_line_text(spans: Vec<Span>) -> str {
@@ -138,7 +138,7 @@ test "pick_tool is case-insensitive and knows whole names" {
 
 test "text_preview highlights a python file" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-py")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-py")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "sample.py")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("def f():\n    return 1\n"))?
@@ -158,7 +158,7 @@ test "text_preview highlights a python file" {
 
 test "text_preview shows type and size for a binary file" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-bin")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-bin")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "picture.png")?
         let raw: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -180,7 +180,7 @@ test "text_preview shows type and size for a binary file" {
 
 test "text_preview falls back to plain text on broken json" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-json")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-json")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "broken.json")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("{\"a\": \n"))?
@@ -197,7 +197,7 @@ test "text_preview falls back to plain text on broken json" {
 
 test "text_preview caps rows and reports truncation" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-rows")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-rows")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "many.txt")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("l1\nl2\nl3\nl4\n"))?
@@ -215,7 +215,7 @@ test "text_preview caps rows and reports truncation" {
 
 test "text_preview fails with the path when the file is missing" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-miss")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-miss")?
         defer std.r#test.TempDir.close_quiet(move td)
         let missing: str = std.r#test.TempDir.join(td, "gone.txt")?
         let failed: bool = try {
@@ -305,7 +305,7 @@ test "C1 controls and their strings are removed" {
 
 test "a shebang script without an extension is highlighted" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-sb")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-sb")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "run")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("#!/bin/sh\necho hi\n"))?
@@ -322,7 +322,7 @@ test "a shebang script without an extension is highlighted" {
 
 test "a NUL near the start makes a large file binary with its real size" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-nul")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-nul")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "big.py")?
         std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x61u8, 100u64)))?
@@ -339,7 +339,7 @@ test "a NUL near the start makes a large file binary with its real size" {
 
 test "a file over 2 MiB still previews its start" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-big")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-big")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "long.txt")?
         std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x61u8, 9999999999u64)))?
@@ -357,7 +357,7 @@ test "a file over 2 MiB still previews its start" {
 
 test "a 5 MiB JSON file previews as plain text" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-bigjson")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-bigjson")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "big.json")?
         std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_big_bytes(0x31u8, 9999999999u64)))?
@@ -375,7 +375,7 @@ test "a 5 MiB JSON file previews as plain text" {
 
 test "multi-byte text cut at the sniff window is still text" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-euro")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-euro")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "euro.txt")?
         std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(textprev_test_euro_bytes()))?
@@ -389,7 +389,7 @@ test "multi-byte text cut at the sniff window is still text" {
 
 test "a missing highlighter falls back to plain markdown" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-md")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-md")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "notes.md")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("# Title\n*x*\n"))?
@@ -435,7 +435,7 @@ priv layer textprev_test_HangProcess: std.sys.Process {
 
 test "a highlighter that hangs falls back to plain text" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, textprev_test_HangProcess } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-hang")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-hang")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "slow.py")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("def f():\n    return 1\n"))?
@@ -452,7 +452,7 @@ test "a highlighter that hangs falls back to plain text" {
 
 test "a path starting with a dash reaches the highlighter as an argument" {
     provide { std.sys.Host } {
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("rb-textprev-dash")?
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("banger-textprev-dash")?
         defer std.r#test.TempDir.close_quiet(move td)
         let path: str = std.r#test.TempDir.join(td, "-C.json")?
         std.sys.Fs.write(path.clone(), std.bytes.of_str("{\"a\": 1}\n"))?

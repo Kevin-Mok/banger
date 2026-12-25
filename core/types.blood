@@ -1,5 +1,5 @@
 /// The shared contract. Only the orchestrator edits this file.
-namespace rbcore
+namespace bangercore
 
 @derive(Copy, Eq, Show)
 pub enum Kind { File, Dir, LinkFile, LinkDir, LinkBroken, Other }

@@ -1,24 +1,24 @@
-namespace rb
+namespace banger
 
 // Browser values are built by hand: the core functions they would come from may still be stubs.
 
-fn file(name: str) -> rbcore.Entry { rbcore.Entry { name: name.clone(), kind: .File } }
+fn file(name: str) -> bangercore.Entry { bangercore.Entry { name: name.clone(), kind: .File } }
 
-fn folder(name: str) -> rbcore.Entry { rbcore.Entry { name: name.clone(), kind: .Dir } }
+fn folder(name: str) -> bangercore.Entry { bangercore.Entry { name: name.clone(), kind: .Dir } }
 
 /// Parent `/home/u` lists `a` and `p`, with `p` under the cursor. The current folder is `/home/u/p`.
-fn browser(files: Vec<rbcore.Entry>, cursor: u64) -> rbcore.Browser {
+fn browser(files: Vec<bangercore.Entry>, cursor: u64) -> bangercore.Browser {
     let cols = Map.new()
-    cols.insert("/home/u", rbcore.Column { path: "/home/u", entries: [folder("a"), folder("p")], cursor: 1, loaded: true })
-    cols.insert("/home/u/p", rbcore.Column { path: "/home/u/p", entries: files.clone(), cursor: cursor, loaded: true })
-    rbcore.Browser { tabs: [rbcore.Tab { path: "/home/u/p" }], columns: cols, marked: Set.new(), tagged: Map.new(), options: rbcore.ListOptions {} }
+    cols.insert("/home/u", bangercore.Column { path: "/home/u", entries: [folder("a"), folder("p")], cursor: 1, loaded: true })
+    cols.insert("/home/u/p", bangercore.Column { path: "/home/u/p", entries: files.clone(), cursor: cursor, loaded: true })
+    bangercore.Browser { tabs: [bangercore.Tab { path: "/home/u/p" }], columns: cols, marked: Set.new(), tagged: Map.new(), options: bangercore.ListOptions {} }
 }
 
-fn text_preview(s: str) -> rbcore.Preview {
-    rbcore.Preview.Text { lines: [[rbcore.Span { text: s.clone() }]], truncated: false }
+fn text_preview(s: str) -> bangercore.Preview {
+    bangercore.Preview.Text { lines: [[bangercore.Span { text: s.clone() }]], truncated: false }
 }
 
-fn screen(cols: u16, rows: u16, b: rbcore.Browser, p: rbcore.Preview) -> tui.TestApp<Msg> {
+fn screen(cols: u16, rows: u16, b: bangercore.Browser, p: bangercore.Preview) -> tui.TestApp<Msg> {
     let app = tui.TestApp.new<Msg>(cols, rows)
     app.draw { mut v => draw(b, p, Chrome {}, mut v) }
     app
@@ -77,7 +77,7 @@ test "an empty folder says so" {
 
 test "a denied folder shows its error" {
     let b = browser([], 0)
-    b.columns.insert("/home/u/p", rbcore.Column { path: "/home/u/p", error: "Permission denied", loaded: true })
+    b.columns.insert("/home/u/p", bangercore.Column { path: "/home/u/p", error: "Permission denied", loaded: true })
     let app = screen(160, 45, b, .Empty)
     assert app.contains("Permission denied")
 }
@@ -119,7 +119,7 @@ test "preview_area is empty at 70 by 24 and 20 by 5" {
 }
 
 test "draw leaves the preview area blank for an image" {
-    let app = screen(160, 45, browser([file("x.txt")], 0), rbcore.Preview.Image { png: "/tmp/x.png", width: 10, height: 10 })
+    let app = screen(160, 45, browser([file("x.txt")], 0), bangercore.Preview.Image { png: "/tmp/x.png", width: 10, height: 10 })
     // Everything right of the current column's border belongs to the image.
     let first = app.row(1).split("|")
     assert first.len() == 2 && first[0].contains("x.txt")

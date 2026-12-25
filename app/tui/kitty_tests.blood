@@ -1,4 +1,4 @@
-namespace rb
+namespace banger
 
 // Expected bytes are written out by hand from the kitty graphics protocol.
 // base64("/a.png") is "L2EucG5n"; base64("/a") is "L2E=", and so on.

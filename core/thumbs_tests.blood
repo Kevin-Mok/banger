@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 /// Decodes hex text such as "ffd8" into bytes.
 fn nib(c: u8) -> u8 { if c >= 97 { c - 87 } else { c - 48 } }
@@ -319,7 +319,7 @@ test "a tool argument that starts with a dash is made a path" {
 
 test "a missing tool is a thumbnail error" {
     provide { std.sys.Host } {
-        let r = try thumb_run("rb-no-such-tool", [])
+        let r = try thumb_run("banger-no-such-tool", [])
         assert r.is_err()
     }
 }

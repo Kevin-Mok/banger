@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 test "df rows give drives with free bytes" {
     let v = parse_df("Mounted on Type Avail\n/ ext4 1000\n")
@@ -45,7 +45,7 @@ test "gtk bookmarks: file URIs, optional label, other schemes skipped" {
 
 test "load_places lists gtk bookmarks, then ranger bookmarks" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-places")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-places")?
         defer { tmp.close() ?? () }
         std.sys.Fs.make_dir_all("${tmp.path()}/.config/gtk-3.0")?
         std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
@@ -63,7 +63,7 @@ test "load_places lists gtk bookmarks, then ranger bookmarks" {
 
 test "load_places without bookmark files gives no favorites" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-places")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-places")?
         defer { tmp.close() ?? () }
         assert favorites(load_places(tmp.path())) == 0
         assert load_marks(tmp.path()).len() == 0
@@ -80,7 +80,7 @@ fn favorites(v: Vec<Place>) -> u64 {
 
 test "load_marks reads key:path lines" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-marks")?
         defer { tmp.close() ?? () }
         std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
         std.sys.write_text("${tmp.path()}/.local/share/ranger/bookmarks", "a:/x\nb:/y z\n")?
@@ -92,7 +92,7 @@ test "load_marks reads key:path lines" {
 
 test "save_mark keeps unknown lines and their order" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-marks")?
         defer { tmp.close() ?? () }
         std.sys.Fs.make_dir_all("${tmp.path()}/.local/share/ranger")?
         let file = "${tmp.path()}/.local/share/ranger/bookmarks"
@@ -108,7 +108,7 @@ test "save_mark keeps unknown lines and their order" {
 
 test "save_mark creates the folder when it is missing" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-marks")?
         defer { tmp.close() ?? () }
         save_mark(tmp.path(), "q", .Some("/q"))?
         assert load_marks(tmp.path()).lookup("q") == .Some("/q")
@@ -117,7 +117,7 @@ test "save_mark creates the folder when it is missing" {
 
 test "save_mark refuses a path that would add lines to the file" {
     provide { std.sys.Host } {
-        let tmp = std.r#test.TempDir.with_prefix("rb-marks")?
+        let tmp = std.r#test.TempDir.with_prefix("banger-marks")?
         defer { tmp.close() ?? () }
         save_mark(tmp.path(), "a", .Some("/x"))?
         assert (try save_mark(tmp.path(), "b", .Some("/evil\nz:/etc"))).ok() is .None

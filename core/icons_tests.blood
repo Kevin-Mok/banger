@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 /// Unicode private-use areas used by Nerd Fonts.
 priv fn test_pua(g: u32) -> bool {

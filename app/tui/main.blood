@@ -1,7 +1,7 @@
-/// `rb`: a fast terminal file manager that uses your ranger config.
-namespace rb
+/// `banger`: a fast terminal file manager that uses your ranger config.
+namespace banger
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { std.sys.Stdio.eprintln("rb: not built yet") }
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("banger: not built yet") }
     1
 }

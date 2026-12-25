@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 fn ctx(programs: Vec<str>, terminal: bool) -> OpenContext {
     let has = Set.new()

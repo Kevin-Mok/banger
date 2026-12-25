@@ -1,11 +1,11 @@
 /// Favorites and drives.
-namespace rbgui
+namespace bangergui
 
 /// Labels longer than this many bytes are cut and end in an ellipsis.
 priv const sidebar_label_max: u64 = 24
 
 /// Index of the place to highlight: the one at `here`, else the deepest place that contains it.
-pub fn current_index(places: Vec<rbcore.Place>, here: str) -> Option<u64> {
+pub fn current_index(places: Vec<bangercore.Place>, here: str) -> Option<u64> {
     let best: Option<u64> = .None
     let best_len: u64 = 0
     for i in 0..places.len() {
@@ -35,7 +35,7 @@ fn sidebar_shorten(s: str) -> str {
 }
 
 /// Places under their group heading. Each group gets one heading, in the order first seen.
-pub fn sidebar(places: Vec<rbcore.Place>, here: str, mut v: ui.View<Msg>) {
+pub fn sidebar(places: Vec<bangercore.Place>, here: str, mut v: ui.View<Msg>) {
     let current = current_index(places.clone(), here)
     let heading = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)) })
     let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)) })
@@ -58,7 +58,7 @@ pub fn sidebar(places: Vec<rbcore.Place>, here: str, mut v: ui.View<Msg>) {
                     v.row("p${i}", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, gap: GAP * 0.5, style: st }) { mut v =>
                         v.text_box("name", sidebar_shorten(ui.field_single_line(places[i].label)), .Fill, .Hug, name)
                         if places[i].free is .Some(bytes) {
-                            v.text_box("free", rbcore.human_size(bytes), .Hug, .Hug, free_style)
+                            v.text_box("free", bangercore.human_size(bytes), .Hug, .Hug, free_style)
                         }
                     }
                     v.on_click(Msg.Go { path: places[i].path.clone() })

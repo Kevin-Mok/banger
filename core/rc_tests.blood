@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 // Every test runs in an in-memory file system, so nothing touches a real config.
 

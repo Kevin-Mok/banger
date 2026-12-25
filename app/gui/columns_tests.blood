@@ -1,22 +1,22 @@
-namespace rbgui
+namespace bangergui
 
 // Browsers are built by hand: core's Browser methods are still stubs in this worktree.
 
-fn columns_test_browser_at(path: str, n: u64, cursor: u64) -> rbcore.Browser {
+fn columns_test_browser_at(path: str, n: u64, cursor: u64) -> bangercore.Browser {
     let cols = Map.new()
-    let es: Vec<rbcore.Entry> = Vec.new()
+    let es: Vec<bangercore.Entry> = Vec.new()
     for i in 0..n {
-        es.push(rbcore.Entry { name: "f${i}", kind: .File, size: i })
+        es.push(bangercore.Entry { name: "f${i}", kind: .File, size: i })
     }
-    cols.insert(path.clone(), rbcore.Column { path: path.clone(), entries: es, cursor, loaded: true })
-    let root: Vec<rbcore.Entry> = [rbcore.Entry { name: "big", kind: .Dir }]
-    cols.insert("/", rbcore.Column { path: "/", entries: root, loaded: true })
-    rbcore.Browser {
-        tabs: [rbcore.Tab { path: path.clone() }]
+    cols.insert(path.clone(), bangercore.Column { path: path.clone(), entries: es, cursor, loaded: true })
+    let root: Vec<bangercore.Entry> = [bangercore.Entry { name: "big", kind: .Dir }]
+    cols.insert("/", bangercore.Column { path: "/", entries: root, loaded: true })
+    bangercore.Browser {
+        tabs: [bangercore.Tab { path: path.clone() }]
         columns: cols
         marked: Set.new()
         tagged: Map.new()
-        options: rbcore.ListOptions {}
+        options: bangercore.ListOptions {}
     }
 }
 
@@ -42,18 +42,18 @@ test "visible gives 23 rows of 100000 from the top and clamps at the end" {
 }
 
 test "status says loading, empty or the error, and is blank for a loaded folder" {
-    let c = rbcore.Column { path: "/a" }
+    let c = bangercore.Column { path: "/a" }
     assert status(c) == "Loading..."
     c.loaded = true
     assert status(c) == "Empty folder"
     c.error = "permission denied"
     assert status(c) == "permission denied"
-    let d = rbcore.Column { path: "/a", entries: [rbcore.Entry { name: "x", kind: .File }], loaded: true }
+    let d = bangercore.Column { path: "/a", entries: [bangercore.Entry { name: "x", kind: .File }], loaded: true }
     assert status(d) == ""
 }
 
 test "status keeps an error on one line" {
-    let c = rbcore.Column { path: "/a", error: "bad\ntext\t!", loaded: true }
+    let c = bangercore.Column { path: "/a", error: "bad\ntext\t!", loaded: true }
     assert status(c) == "bad text !"
 }
 
@@ -68,7 +68,7 @@ test "row_state makes the cursor, marks and visual range look different from pla
 }
 
 test "sort_label marks the active key with its direction" {
-    let o = rbcore.ListOptions { sort: .Size }
+    let o = bangercore.ListOptions { sort: .Size }
     assert sort_label("Name", .Natural, o) == "Name"
     assert sort_label("Size", .Size, o) == "Size v"
     o.reverse = true

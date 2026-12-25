@@ -1,5 +1,5 @@
 /// Reads ranger's `rc.conf` and every file it sources.
-namespace rbcore
+namespace bangercore
 
 @derive(Copy, Eq, Show)
 pub enum Context { Browser, Console, Pager, Taskview }

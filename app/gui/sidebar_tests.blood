@@ -1,7 +1,7 @@
 /// Tests for the sidebar.
-namespace rbgui
+namespace bangergui
 
-priv struct sidebar_test_State { places: Vec<rbcore.Place>, here: str, clicked: str }
+priv struct sidebar_test_State { places: Vec<bangercore.Place>, here: str, clicked: str }
 
 priv fn sidebar_test_draw(s: sidebar_test_State, mut v: ui.View<Msg>) {
     sidebar(s.places.clone(), s.here.clone(), mut v)
@@ -12,16 +12,16 @@ priv fn sidebar_test_on(mut s: sidebar_test_State, move msg: Msg, move cmds: ui.
     cmds
 }
 
-priv fn sidebar_test_plc(path: str, group: str) -> rbcore.Place {
-    rbcore.Place { label: path.clone(), path: path.clone(), group: group.clone() }
+priv fn sidebar_test_plc(path: str, group: str) -> bangercore.Place {
+    bangercore.Place { label: path.clone(), path: path.clone(), group: group.clone() }
 }
 
-priv fn sidebar_test_drive(path: str, group: str, free: u64) -> rbcore.Place {
-    rbcore.Place { label: path.clone(), path: path.clone(), group: group.clone(), free: .Some(free) }
+priv fn sidebar_test_drive(path: str, group: str, free: u64) -> bangercore.Place {
+    bangercore.Place { label: path.clone(), path: path.clone(), group: group.clone(), free: .Some(free) }
 }
 
 /// Every text node in the built view, empty ones included, joined with `|`.
-priv fn sidebar_test_texts(places: Vec<rbcore.Place>, here: str) -> str {
+priv fn sidebar_test_texts(places: Vec<bangercore.Place>, here: str) -> str {
     let v = ui.View.empty<Msg>(320.0, 600.0)
     sidebar(places, here, mut v)
     v.finish_build()

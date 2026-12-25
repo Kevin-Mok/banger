@@ -1,11 +1,11 @@
-/// `rb`: the terminal file manager.
+/// `banger`: the terminal file manager.
 Package {
-    name: "rb"
+    name: "banger"
     version: "0.1.0"
-    entry: "rb.main"
+    entry: "banger.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "rbcore" }
+        Dep { name: "bangercore" }
         Dep { name: "terminal", caps: [.Env], allow_ffi: true }
         Dep { name: "tui", caps: [.Env], allow_ffi: true }
         Dep { name: "ui.tokens" }

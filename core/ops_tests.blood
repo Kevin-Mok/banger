@@ -1,4 +1,4 @@
-namespace rbcore
+namespace bangercore
 
 bundle rbtest = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks }
 
@@ -491,7 +491,7 @@ test "a hard link shares the inode" {
 fn ops_test_count_temps(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let n: u64 = 0
     for e in std.sys.Fs.list(dir)? {
-        if e.name.starts_with(".rb-copy") { n = n + 1 }
+        if e.name.starts_with(".banger-copy") { n = n + 1 }
     }
     n
 }
@@ -632,7 +632,7 @@ test "temp files are 0600 and new folders 0700 until the final attributes are ap
     }
 }
 
-test "the temp name is short, .rb-copy-N, and never reuses an existing name" {
+test "the temp name is short, .banger-copy-N, and never reuses an existing name" {
     provide { rbtest } {
         let src = std.tasks.CancelSource.new()
         defer std.tasks.CancelSource.close(move src)
@@ -640,12 +640,12 @@ test "the temp name is short, .rb-copy-N, and never reuses an existing name" {
         defer std.r#test.TempDir.close_quiet(move td)
         let root = std.r#test.TempDir.path(td)
         std.sys.Fs.make_dir_all("$root/d")?
-        put("$root/d/.rb-copy-0", "taken")?
-        std.sys.Fs.make_dir_all("$root/d/.rb-copy-1")?
+        put("$root/d/.banger-copy-0", "taken")?
+        std.sys.Fs.make_dir_all("$root/d/.banger-copy-1")?
         let first = free_temp("$root/d/out")?
-        assert first == "$root/d/.rb-copy-2"
-        assert text_of("$root/d/.rb-copy-0")? == "taken"
-        assert leaf(first).len() <= 11u64 && leaf(first).starts_with(".rb-copy-")
+        assert first == "$root/d/.banger-copy-2"
+        assert text_of("$root/d/.banger-copy-0")? == "taken"
+        assert leaf(first).len() <= 20u64 && leaf(first).starts_with(".banger-copy-")
     }
 }
 

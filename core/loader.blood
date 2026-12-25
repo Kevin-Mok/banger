@@ -1,6 +1,6 @@
 /// Loads folders and previews in the background and drops answers for old selections.
 /// The card `preview-loader` in the plan holds the full contract.
-namespace rbcore
+namespace bangercore
 
 pub enum Loaded {
     Shown { id: u64, path: str, preview: Preview }

@@ -1,5 +1,5 @@
 /// Command lines and `%` macros.
-namespace rbcore
+namespace bangercore
 
 @derive(Eq, Show)
 pub struct Macros {

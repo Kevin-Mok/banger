@@ -514,3 +514,61 @@ test "the find alias expands to scout before the line is parsed" {
     assert r is .Some(_)
     assert app_test_cursor(a, "/home/u/p") == 1u64
 }
+
+test "a tag command copies the browser tags into bangers own data" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    a.browser.tagged.insert("/home/u/p/a", "*")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "tag_toggle", rest: "1".clone() } })
+    assert a.tags.lookup("/home/u/p/a") == .Some("*")
+    assert a.tags_dirty
+    assert app_tags_due(a) == .Some("/home/u/p/a\n")
+}
+
+test "bookmarks set, enter and unset without touching rangers file" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "set_bookmark", rest: "x".clone() } })
+    assert a.bookmarks.lookup("x") == .Some("/home/u/p")
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "enter_bookmark", rest: "x".clone() } })
+    assert a.browser.here() == "/home/u/p"
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "unset_bookmark", rest: "x".clone() } })
+    assert a.bookmarks.lookup("x") is .None
+    assert a.bookmarks_dirty
+    assert app_marks_text(a.bookmarks).is_empty()
+}
+
+test "console history carries over and is saved for the next console" {
+    let a = app_test_new([])
+    a.history = ["cd /home/u".clone()]
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "".clone(), cursor: .None })
+    match a.console {
+        .Some(c) => assert c.history == ["cd /home/u"],
+        .None => assert false,
+    }
+    let _ = app_key(mut a, app_test_key(terminal.KEY_ENTER, 0u8))
+    assert a.history == ["cd /home/u"]
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "".clone(), cursor: .None })
+    match a.console {
+        .Some(c) => assert c.history == ["cd /home/u"],
+        .None => assert false,
+    }
+    let _ = app_key(mut a, app_test_key(97u32, 0u8))
+    let _ = app_key(mut a, app_test_key(terminal.KEY_ENTER, 0u8))
+    assert a.history.len() == 2u64 && a.history[1u64] == "a"
+    assert a.history_dirty
+    assert app_history_due(a) == .Some("cd /home/u\na\n")
+}
+
+test "banger bookmark lines round-trip and ignore malformed ones" {
+    let m = app_marks_from("x:/home/u/p\nbad line\ny:/home/u/q\n")
+    assert m.lookup("x") == .Some("/home/u/p")
+    assert m.lookup("y") == .Some("/home/u/q")
+    assert m.contains("bad line") == false
+}
+
+test "user data is due only after a change" {
+    let a = app_test_new([])
+    app_set_tags(mut a, Map.new())
+    assert app_tags_due(a) is .None
+    assert app_history_due(a) is .None
+    assert app_bookmarks_due(a) is .None
+}

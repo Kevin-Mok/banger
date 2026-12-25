@@ -62,6 +62,42 @@ fn app_write(path: str, text: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(text).view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// Banger's own tags, history and bookmarks. Ranger's files are read once and never written.
+fn app_userdata_load(mut a: App, home: str) needs { std.sys.Fs } {
+    let data = std.path.join(home.clone(), ".local/share/banger")
+    a.data = data.clone()
+    let ranger = std.path.join(home.clone(), ".local/share/ranger")
+    let own_tags = app_read(std.path.join(data.clone(), "tagged"))
+    let tags = if own_tags.is_empty() { app_read(std.path.join(ranger.clone(), "tagged")) } else { own_tags }
+    app_set_tags(mut a, bangercore.load_tags(tags))
+    let own_history = app_read(std.path.join(data.clone(), "history"))
+    let history = if own_history.is_empty() { app_read(std.path.join(ranger, "history")) } else { own_history }
+    app_set_history(mut a, bangercore.load_history(history, 1000u64))
+    let mut_marks = bangercore.load_marks(home.clone())
+    for pair in app_marks_from(app_read(std.path.join(data, "bookmarks"))).entries() {
+        mut_marks.insert(pair.0.clone(), pair.1.clone())
+    }
+    app_set_bookmarks(mut a, move mut_marks)
+}
+
+/// Writes only the banger copies that changed, never ranger's files.
+fn app_userdata_save(a: App) needs { std.sys.Fs } {
+    if a.data.is_empty() { return }
+    let _ = try { std.sys.Fs.make_dir_all(a.data.clone())?; true } catch { std.sys.IoError { .. } => false }
+    match app_tags_due(a) {
+        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "tagged"), text) },
+        .None => {}
+    }
+    match app_history_due(a) {
+        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "history"), text) },
+        .None => {}
+    }
+    match app_bookmarks_due(a) {
+        .Some(text) => { let _ = app_write(std.path.join(a.data.clone(), "bookmarks"), text) },
+        .None => {}
+    }
+}
+
 /// Runs a child with the caller's terminal streams, after the host is closed.
 fn app_spawn(move cmd: std.sys.Command) -> bool needs { std.sys.Process } {
     let opts = std.sys.SpawnOptions {
@@ -475,6 +511,7 @@ fn app_run(move args: Args) -> u8 needs {
     }
     a.images = app_images_available()
     a.page = 1u64
+    app_userdata_load(mut a, home.clone())
     let cache = std.path.join(home.clone(), ".cache/thumbnails")
     let l = bangercore.Loader.new(cache)
     let closer = bangercore.Loader.share(l)
@@ -488,6 +525,7 @@ fn app_run(move args: Args) -> u8 needs {
         session_code
     }
     bangercore.Loader.close(move l)
+    app_userdata_save(a)
     let here = a.browser.here()
     if !args.choosedir.is_empty() { app_write(args.choosedir, here) }
     if !a.chosen.is_empty() { app_write(args.choosefile, a.chosen) }

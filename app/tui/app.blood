@@ -35,6 +35,14 @@ pub struct App {
     pub choices_index: u64 = 0
     /// The live scout filter applied to the open folder, if any.
     pub filter: Option<bangercore.Scout> = .None
+    /// `~/.local/share/banger`: banger's own tags, history and bookmarks.
+    pub data: str = ""
+    pub tags: Map<str, str> = Map.new()
+    pub tags_dirty: bool = false
+    pub bookmarks: Map<str, str> = Map.new()
+    pub bookmarks_dirty: bool = false
+    pub history: Vec<str> = []
+    pub history_dirty: bool = false
     pub buf: bangercore.KeyBuffer = .{}
     pub console_buf: bangercore.KeyBuffer = .{}
     /// The key captured by `<any>`, for the `%any` macro.
@@ -539,12 +547,12 @@ fn app_command(mut a: App, move line: str, count: Option<u64>) -> Vec<bangercore
     out
 }
 
-fn app_console(text: str, cursor: Option<u64>) -> bangercore.Console {
+fn app_console(text: str, cursor: Option<u64>, move history: Vec<str>) -> bangercore.Console {
     let at = match cursor {
         .Some(n) => n,
         .None => text.len(),
     }
-    bangercore.Console { text: text.clone(), cursor: at, history: Vec.new<str>(), at: .None }
+    bangercore.Console { text: text.clone(), cursor: at, history: move history, at: .None }
 }
 
 /// A key while the console is open: the console binds edit it, printable keys type.
@@ -585,6 +593,11 @@ fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
             }
         },
         bangercore.Step.Pending => {},
+    }
+    // History is the console's own list, so Up reaches earlier commands.
+    if con.history != a.history {
+        a.history = con.history.clone()
+        a.history_dirty = true
     }
     if keep {
         a.console = .Some(con)
@@ -773,7 +786,7 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             .None
         },
         bangercore.Effect.Console { text, cursor } => {
-            a.console = .Some(app_console(text, cursor))
+            a.console = .Some(app_console(text, cursor, a.history.clone()))
             a.console_buf = bangercore.KeyBuffer {}
             a.dirty = true
             .None
@@ -812,12 +825,57 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
     }
 }
 
+/// A bookmark key, with ranger's `'` default when none was typed.
+fn app_bookmark_key(rest: str) -> str {
+    let t = rest.trim()
+    if t.is_empty() { "'" } else { t.clone() }
+}
+
 /// A command only the app can run. The rest are added card by card.
 fn app_app_command(mut a: App, c: bangercore.Command) -> Option<bangercore.Effect> {
     let name = c.name.clone()
     if name == "draw_possible_programs" {
         app_possible_programs(mut a)
         return .None
+    }
+    if name == "tag_toggle" || name == "tag_remove" {
+        a.tags = a.browser.tagged.clone()
+        a.tags_dirty = true
+        a.message = "Tags saved when you quit"
+        a.dirty = true
+        return .None
+    }
+    if name == "set_bookmark" {
+        let key = app_bookmark_key(c.rest.clone())
+        a.bookmarks.insert(key.clone(), a.browser.here())
+        a.bookmarks_dirty = true
+        a.message = "Bookmark '$key' set"
+        a.dirty = true
+        return .None
+    }
+    if name == "unset_bookmark" {
+        let key = app_bookmark_key(c.rest.clone())
+        let _ = a.bookmarks.remove(key.clone())
+        a.bookmarks_dirty = true
+        a.message = "Bookmark '$key' removed"
+        a.dirty = true
+        return .None
+    }
+    if name == "enter_bookmark" {
+        let key = app_bookmark_key(c.rest.clone())
+        match a.bookmarks.lookup(key.clone()) {
+            .Some(path) => {
+                bangercore.Browser.go(mut a.browser, path.clone())
+                a.dirty = true
+                return .Some(bangercore.Effect.Load { path: path })
+            }
+            .None => {
+                a.message = "No bookmark '$key'"
+                a.bad = true
+                a.dirty = true
+                return .None
+            }
+        }
     }
     if name == "scout" || name == "find" || name == "filter" {
         let s = bangercore.parse_scout(c.rest.clone())
@@ -918,6 +976,63 @@ fn app_scout_open(mut a: App, r: bangercore.ScoutResult) -> Option<bangercore.Ef
         return .Some(bangercore.Effect.Load { path: path })
     }
     .Some(bangercore.Effect.Open { paths: [path], app: "" })
+}
+
+/// The state `main` fills from banger's own data folder, so the app itself reads no disk.
+pub fn app_set_tags(mut a: App, move t: Map<str, str>) {
+    a.tags = move t
+    a.tags_dirty = false
+}
+
+pub fn app_set_history(mut a: App, move h: Vec<str>) {
+    a.history = move h
+    a.history_dirty = false
+}
+
+pub fn app_set_bookmarks(mut a: App, move b: Map<str, str>) {
+    a.bookmarks = move b
+    a.bookmarks_dirty = false
+}
+
+/// The tags file text, only when it changed.
+pub fn app_tags_due(a: App) -> Option<str> {
+    if a.tags_dirty { .Some(bangercore.tags_text(a.tags.clone())) } else { .None }
+}
+
+/// The history file text, only when it changed.
+pub fn app_history_due(a: App) -> Option<str> {
+    if a.history_dirty { .Some(bangercore.history_text(a.history.clone(), 1000u64)) } else { .None }
+}
+
+/// Banger's own bookmark text: `key:path`, one entry a line.
+pub fn app_marks_text(b: Map<str, str>) -> str {
+    let out = std.text.with_capacity(64u64)
+    for pair in b.entries() {
+        out.push(pair.0.clone())
+        out.push(":")
+        out.push(pair.1.clone())
+        out.push("\n")
+    }
+    out
+}
+
+/// The bookmarks file text, only when it changed.
+pub fn app_bookmarks_due(a: App) -> Option<str> {
+    if a.bookmarks_dirty { .Some(app_marks_text(a.bookmarks.clone())) } else { .None }
+}
+
+/// Parses banger's own `key:path` bookmark lines. Unknown lines without a colon are skipped.
+pub fn app_marks_from(text: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let row = line.trim()
+        if row.is_empty() { continue }
+        let at = try { std.text.find(row, ":")? } catch { std.NotFound { .. } => continue }
+        let key = row[0..at].clone()
+        let path = row[at + 1u64..row.len()].clone()
+        if !key.is_empty() && !path.is_empty() { m.insert(key, path) }
+    }
+    m
 }
 
 /// A program to start in the open folder. `alone` ones never use this terminal, so the screen stays.

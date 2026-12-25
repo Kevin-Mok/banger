@@ -255,3 +255,131 @@ test "the open folder, its parent and the selected folder are asked for once" {
     assert folders.contains("/home/u")
     assert folders.contains("/home/u/p/d")
 }
+
+test "opening a file with --choosefile picks it and quits instead of opening it" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    a.choosing = true
+    assert app_effect(mut a, .Open { paths: ["/home/u/p/a"], app: "" }).is_none()
+    assert a.chosen == "/home/u/p/a"
+    assert a.quit
+}
+
+test "quitting without opening a file chooses nothing" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    a.choosing = true
+    let _ = app_effect(mut a, .Quit { all: false })
+    assert a.quit
+    assert a.chosen.is_empty()
+}
+
+test "a file to select waits for its own folder, not the parent that loads first" {
+    let a = app_test_new([])
+    a.focus_after = .Some("/home/u/p/b")
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u", entries: [app_test_dir("p")], loaded: true } })
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: [app_test_file("a"), app_test_file("b")], loaded: true } })
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+}
+
+test "settings from the config apply before the first folder loads" {
+    let cfg = app_test_cfg([])
+    cfg.settings.insert("show_hidden", "true")
+    cfg.settings.insert("sort", "size")
+    cfg.settings.insert("local:/x:sort", "mtime")
+    let a = App.new("/home/u/p", bangercore.ListOptions {}, move cfg, "/home/u", "/c", "ed")
+    assert a.browser.options.show_hidden
+    assert a.browser.options.sort == .Size
+    assert a.message.is_empty()
+}
+
+test "quit closes one tab and leaves the app when it is the last" {
+    let a = app_test_loaded([app_test_file("a")], 0u64)
+    bangercore.Browser.tab_open(mut a.browser, "/home/u")
+    let _ = app_effect(mut a, .Quit { all: false })
+    assert !a.quit
+    assert a.browser.tabs.len() == 1u64
+    let _ = app_effect(mut a, .Quit { all: false })
+    assert a.quit
+}
+
+test "quitall leaves with several tabs open" {
+    let a = app_test_loaded([], 0u64)
+    bangercore.Browser.tab_open(mut a.browser, "/home/u")
+    let _ = app_effect(mut a, .Quit { all: true })
+    assert a.quit
+}
+
+test "a mistyped key pair that ends in q does not quit" {
+    let a = app_test_loaded_cfg([app_test_bind(.Browser, "gg", "move to=0")], [app_test_file("a")], 0u64)
+    let _ = app_key(mut a, app_test_key(103u32, 0u8))
+    let effects = app_key(mut a, app_test_key(113u32, 0u8))
+    assert !effects.contains(bangercore.Effect.Quit { all: false })
+}
+
+test "the next key clears an old message" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b")], 0u64)
+    let _ = app_effect(mut a, .Notify { text: "old", bad: true })
+    let _ = app_key(mut a, app_test_key(106u32, 0u8))
+    assert a.message.is_empty()
+}
+
+test "coming back to a folder reads it again once" {
+    let a = app_test_loaded([app_test_dir("d")], 0u64)
+    assert app_arrived(mut a).is_none()
+    bangercore.Browser.go(mut a.browser, "/home/u")
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u", loaded: true } })
+    let _ = app_arrived(mut a)
+    bangercore.Browser.go(mut a.browser, "/home/u/p")
+    assert app_arrived(mut a) == .Some("/home/u/p")
+    assert app_arrived(mut a).is_none()
+}
+
+test "a folder that cannot be read says why in its preview" {
+    let a = app_test_loaded([app_test_dir("d")], 0u64)
+    let _ = app_next_request(mut a, 80u16, 24u16)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p/d", loaded: true, error: "permission denied" } })
+    assert a.preview == .Message { text: "permission denied" }
+}
+
+fn app_test_run(c: AppChild) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(c.argv[0u64].clone())
+    for i in 1u64..c.argv.len() { std.sys.arg(mut cmd, c.argv[i].clone()) }
+    std.sys.in_dir(mut cmd, c.dir)
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+test "a shell command runs in the open folder" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("banger_app_cwd")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.sys.Fs.resolve(std.r#test.TempDir.path(td))?
+        let c = app_child(bangercore.plan_shell("pwd", ""), root)
+        assert app_test_run(c)?.trim() == root
+    }
+}
+
+test "a hostile file name reaches the program as one argument, plain and forked" {
+    provide { std.sys.Host } {
+        let name = "a'; echo hacked; \" $$(id) %s"
+        let l = bangercore.Launch { line: r#"printf '<%s>' "$@""#, args: [name.clone(), "b c"] }
+        assert app_test_run(app_child(l, "/"))? == "<${name}><b c>"
+        l.silent = true
+        assert app_test_run(app_child(l, "/"))? == ""
+        assert app_child(l, "/").alone
+    }
+}
+
+test "shell flags choose who owns the terminal" {
+    assert app_child(bangercore.plan_shell("x", "-f"), "/").alone
+    assert app_child(bangercore.plan_shell("", "-t"), "/").argv == ["setsid", "-f", "kitty"]
+    assert !app_child(bangercore.plan_shell("x", "-p"), "/").alone
+    assert !app_child(bangercore.plan_shell("x", "-w"), "/").alone
+}
+
+test "files open by the rifle rules, the editor by name, and the desktop otherwise" {
+    let a = app_test_new([])
+    a.rules = bangercore.parse_rifle("ext txt = first \"$$@\"\next txt = second \"$$@\"")
+    assert app_open(a, ["/x/a.txt"], "", "").line.starts_with("first")
+    assert app_open(a, ["/x/a.txt"], "1", "").line.starts_with("second")
+    assert app_open(a, ["/x/a.zzz"], "", "").line.starts_with("xdg-open")
+    assert app_open(a, ["/x/a.zzz"], r#"$EDITOR"#, "").line.contains("EDITOR:-vi")
+}

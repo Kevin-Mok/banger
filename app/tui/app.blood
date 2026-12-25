@@ -45,6 +45,16 @@ pub struct App {
     pub reload: Option<str> = .None
     /// `--cmd` lines, run once at start and then cleared.
     pub start_cmds: Vec<str> = []
+    /// `--choosefile`: opening a file fills `chosen` and quits. Quitting any other way leaves it empty.
+    pub choosing: bool = false
+    pub chosen: str = ""
+    /// The user's `rifle.conf` and what it is matched against.
+    pub rules: Vec<bangercore.Rule> = []
+    pub open_context: bangercore.OpenContext = bangercore.OpenContext { has: Set.new<str>(), x11: false, terminal: true }
+    /// Effects that wait for a program to end, as in `chain shell nvim x; source y`.
+    pub later: Vec<bangercore.Effect> = []
+    /// The folder `app_arrived` saw last.
+    pub arrived: str = ""
 }
 
 /// Parses one chord; a malformed bind is skipped, the way `--check-config` reports it.
@@ -81,7 +91,8 @@ pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config
     }
     let keys = app_keys_from(cfg.binds.view_of(), .Browser)
     let console_keys = app_keys_from(cfg.binds.view_of(), .Console)
-    App {
+    let a = App {
+        arrived: path.clone()
         browser: bangercore.Browser.new(path, move opts)
         config: move cfg
         home: home.clone()
@@ -92,6 +103,28 @@ pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config
         buf: bangercore.KeyBuffer {}
         console_buf: bangercore.KeyBuffer {}
     }
+    app_apply_settings(mut a)
+    a
+}
+
+/// Runs each `set` line of the config through `dispatch`. `setlocal` lines wait for their folder.
+fn app_apply_settings(mut a: App) {
+    let lines: Vec<str> = []
+    for pair in a.config.settings.entries() {
+        if !pair.0.starts_with("local:") { lines.push("set ${pair.0} ${pair.1}") }
+    }
+    for line in lines {
+        for e in app_command(mut a, line.clone(), .None) { let _ = app_effect(mut a, e.clone()) }
+    }
+    a.reload = .None
+}
+
+/// The open folder when it was just entered and is only known from before, so it is read again.
+pub fn app_arrived(mut a: App) -> Option<str> {
+    let here = a.browser.here()
+    if here == a.arrived { return .None }
+    a.arrived = here.clone()
+    if app_column_loaded(a, here.clone()) { .Some(here) } else { .None }
 }
 
 /// Replaces the config after `source`, keeping the browser as it is.
@@ -363,6 +396,8 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     if a.console is .Some(_) {
         return app_console_key(mut a, k)
     }
+    a.message = ""
+    a.bad = false
     let step = bangercore.KeyMap.feed(a.keys, mut a.buf, app_plain(k))
     match step {
         bangercore.Step.Pending => {
@@ -383,7 +418,8 @@ pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
 fn app_miss(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
     a.any = ""
     a.dirty = true
-    if k.code == 113u32 && (k.mods & 6u8) == 0u8 {
+    // Only without any binds is there no other way out.
+    if a.config.binds.is_empty() && k.code == 113u32 && (k.mods & 6u8) == 0u8 {
         return [bangercore.Effect.Quit { all: false }]
     }
     [bangercore.Effect.Redraw]
@@ -448,20 +484,20 @@ pub fn app_loaded(mut a: App, move r: bangercore.Loaded) {
         bangercore.Loaded.Folder { column } => {
             let path = column.path.clone()
             let was_dir = a.request_dir && path == a.requested
-            let entries = column.entries.clone()
-            a.browser.put_column(move column)
             if was_dir {
-                a.preview = bangercore.Preview.Dir { entries: entries }
-                a.request_dir = false
-                a.dirty = true
-            }
-            match std.mem.take(mut a.focus_after) {
-                .Some(want) => {
-                    if path == a.browser.here() {
-                        app_focus(mut a, want)
-                    }
+                a.preview = if column.error.is_empty() {
+                    bangercore.Preview.Dir { entries: column.entries.clone() }
+                } else {
+                    bangercore.Preview.Message { text: column.error.clone() }
                 }
-                .None => {}
+                a.request_dir = false
+            }
+            a.browser.put_column(move column)
+            if path == a.browser.here() {
+                match std.mem.take(mut a.focus_after) {
+                    .Some(want) => app_focus(mut a, want),
+                    .None => {}
+                }
             }
             a.dirty = true
         },
@@ -494,7 +530,17 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
             a.dirty = true
             .None
         },
-        bangercore.Effect.Quit { .. } => {
+        bangercore.Effect.Quit { all } => {
+            if !all && a.browser.tabs.len() > 1u64 {
+                bangercore.Browser.tab_close(mut a.browser)
+                a.dirty = true
+            } else {
+                a.quit = true
+            }
+            .None
+        },
+        bangercore.Effect.Open { paths, .. } if a.choosing && !paths.is_empty() => {
+            a.chosen = paths[0u64].clone()
             a.quit = true
             .None
         },
@@ -551,4 +597,52 @@ pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect>
         },
         other => .Some(other.clone()),
     }
+}
+
+/// A program to start in the open folder. `alone` ones never use this terminal, so the screen stays.
+pub struct AppChild { argv: Vec<str>, dir: str, alone: bool }
+
+/// The command line for a launch. File names stay separate arguments, never part of a shell line.
+pub fn app_child(l: bangercore.Launch, dir: str) -> AppChild {
+    let base: Vec<str> = ["sh", "-c", l.line.clone(), "banger"]
+    for p in l.args { base.push(p.clone()) }
+    let wrap = ""
+    if l.terminal {
+        let argv: Vec<str> = ["setsid", "-f", "kitty"]
+        if !l.line.is_empty() { for p in base { argv.push(p.clone()) } }
+        return AppChild { argv: argv, dir: dir.clone(), alone: true }
+    }
+    if l.fork {
+        wrap = r#"setsid -f "$@" >/dev/null 2>&1 </dev/null"#
+    } else if l.silent {
+        wrap = r#""$@" >/dev/null 2>&1 </dev/null"#
+    } else if l.pager {
+        wrap = r#""$@" 2>&1 | ${PAGER:-less}"#
+    } else if l.wait {
+        wrap = r#""$@"; printf '\nPress ENTER to continue'; read -r _"#
+    }
+    if wrap.is_empty() { return AppChild { argv: base, dir: dir.clone(), alone: false } }
+    let argv: Vec<str> = ["sh", "-c", wrap.clone(), "banger"]
+    for p in base { argv.push(p.clone()) }
+    AppChild { argv: argv, dir: dir.clone(), alone: l.fork || l.silent }
+}
+
+/// How to open `paths`: the user's rifle rules, else the desktop's own choice.
+pub fn app_open(a: App, paths: Vec<str>, app: str, mime: str) -> bangercore.Launch {
+    if app == "display_file" {
+        return bangercore.Launch { line: r#"${PAGER:-less} -- "$@""#, args: paths.clone() }
+    }
+    let editor = app == "my_edit" || app == r#"$EDITOR"#
+    let name = if editor { r#"${VISUAL:-${EDITOR:-vi}}"# } else { app.clone() }
+    match bangercore.plan_open(a.rules, paths, mime, name, a.open_context) {
+        .Some(l) => l,
+        .None => bangercore.Launch { line: r#"xdg-open "$1""#, args: paths.clone(), fork: true },
+    }
+}
+
+/// After a program ends, its files may have changed, so the folder and the preview load again.
+pub fn app_after_child(mut a: App) {
+    a.reload = .Some(a.browser.here())
+    a.request_key = ""
+    a.dirty = true
 }

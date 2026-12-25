@@ -18,7 +18,7 @@ const MIME_TIMEOUT_NS: u64 = 2_000_000_000
 /// The execute bits of a POSIX mode.
 const EXEC_BITS: u16 = 0x49u16
 
-/// First fit, or the entry `app` names: a number into the matching list, a label, or a program.
+/// First fit, or the entry `app` names: a number into the matching list (from 0, like `rifle -l`), a label, or a program.
 pub fn plan_open(rules: Vec<Rule>, paths: Vec<str>, mime: str, app: str, c: OpenContext) -> Option<Launch> {
     if paths.is_empty() { return Option.None }
     let pick = std.text.trim(app)
@@ -32,8 +32,8 @@ pub fn plan_open(rules: Vec<Rule>, paths: Vec<str>, mime: str, app: str, c: Open
             std.Malformed { .. } => return Option.None,
             std.Overflow { .. } => return Option.None,
         }
-        if n == 0u64 || n > found.len() { return Option.None }
-        return Option.Some(launch_choice(found[n - 1u64].clone(), paths))
+        if n >= found.len() { return Option.None }
+        return Option.Some(launch_choice(found[n].clone(), paths))
     }
     let hit = found.len()
     let i = 0u64

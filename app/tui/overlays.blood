@@ -80,10 +80,47 @@ pub fn draw_pager(p: Pager, mut v: tui.View<Msg>) {
     }
 }
 
-/// Draws one row of `key:command` hints.
+/// The cells one hint gets: the widest hint, at most 40.
+priv fn overlay_hint_cell(hints: Vec<(str, str)>, cols: u64) -> u64 {
+    let widest = 1u64
+    for i in 0..hints.len() {
+        let w = overlay_width(hints[i].0) + overlay_width(hints[i].1) + 3u64
+        if w > widest { widest = w }
+    }
+    std.num.max(1u64, std.num.min(cols, std.num.min(40u64, widest)))
+}
+
+/// How many rows `draw_hints` uses: at most half the screen.
+pub fn hint_rows(hints: Vec<(str, str)>, cols: u64, rows: u64) -> u64 {
+    if hints.is_empty() { return 0u64 }
+    let across = std.num.max(1u64, cols / overlay_hint_cell(hints, cols))
+    std.num.min((hints.len() + across - 1u64) / across, std.num.max(1u64, rows / 2u64))
+}
+
+/// Draws `key:command` hints in columns, filled downwards. The last cell counts those left out.
 pub fn draw_hints(hints: Vec<(str, str)>, mut v: tui.View<Msg>) {
     let cols = v.width().to_u64()
-    v.text_untrusted(overlay_hints(hints, cols), width: .Fill, height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(8))
+    let rows = hint_rows(hints, cols, v.height().to_u64())
+    if rows == 0u64 { return }
+    let cell = overlay_hint_cell(hints, cols)
+    let room = rows * std.num.max(1u64, cols / cell)
+    let count = hints.len()
+    v.col(width: .Fill, height: .fixed(rows.to_u16())) { v =>
+        for y in 0..rows {
+            v.row(width: .Fill, height: .fixed(1)) { v =>
+                let i = y
+                while i < room && i < count {
+                    let text = if i + 1u64 == room && count > room {
+                        "+${count - room + 1u64} more"
+                    } else {
+                        "${hints[i].0}:${hints[i].1}"
+                    }
+                    v.text_untrusted(text, width: .fixed(cell.to_u16()), height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(8))
+                    i += rows
+                }
+            }
+        }
+    }
 }
 
 /// One running task.
@@ -295,44 +332,6 @@ priv fn overlay_skip(text: str, cells: u64) -> u64 {
         continue(cluster.end, w + width)
     }
     at
-}
-
-/// The hint row, using the entries that fit and counting the rest: `j:close  +3 more`.
-priv fn overlay_hints(hints: Vec<(str, str)>, cols: u64) -> str {
-    let count = hints.len()
-    let row = loop (k: u64 = count) {
-        let prefix = overlay_hint_prefix(hints, k)
-        let left = count - k
-        let suffix = if left > 0u64 { "  +${left} more" } else { "" }
-        if overlay_width(prefix) + overlay_width(suffix) <= cols {
-            break overlay_join(prefix, suffix)
-        }
-        if k == 0u64 {
-            break overlay_join(prefix, suffix)
-        }
-        continue(k - 1u64)
-    }
-    row
-}
-
-/// The first `count` hint entries joined by two spaces.
-priv fn overlay_hint_prefix(hints: Vec<(str, str)>, count: u64) -> str {
-    let out = std.text.with_capacity(128u64)
-    for i in 0..count {
-        if i > 0u64 { out.push("  ") }
-        out.push(hints[i].0)
-        out.push(":")
-        out.push(hints[i].1)
-    }
-    out
-}
-
-/// Two pieces of the hint row joined without a gap.
-priv fn overlay_join(a: str, b: str) -> str {
-    let out = std.text.with_capacity(a.len() + b.len())
-    out.push(a)
-    out.push(b)
-    out
 }
 
 /// Display width of `s` in terminal cells.

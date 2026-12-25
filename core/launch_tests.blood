@@ -52,14 +52,14 @@ test "nothing fits: no rule and no app, or no paths" {
     assert launch_test_open("ext txt = x", "", []).is_none()
 }
 
-test "a number picks that entry of the matching list, not a file line" {
+test "a number picks that entry of the matching list, counted from 0 like rifle -l" {
     let text = "ext py = PY\next txt = A\nname .* = B"
-    assert launch_test_pick(text, "1", ["/w/a.txt"]).line == "A"
-    assert launch_test_pick(text, " 2 ", ["/w/a.txt"]).line == "B"
+    assert launch_test_pick(text, "0", ["/w/a.txt"]).line == "A"
+    assert launch_test_pick(text, " 1 ", ["/w/a.txt"]).line == "B"
 }
 
-test "a number of zero or past the end is refused" {
-    assert launch_test_open("ext txt = A", "0", ["/w/a.txt"]).is_none()
+test "a number past the end is refused" {
+    assert launch_test_open("ext txt = A", "1", ["/w/a.txt"]).is_none()
     assert launch_test_open("ext txt = A", "2", ["/w/a.txt"]).is_none()
     assert launch_test_open("ext txt = A", "99999999999999999999999999", ["/w/a.txt"]).is_none()
 }

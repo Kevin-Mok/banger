@@ -246,3 +246,17 @@ test "no tasks or choices draws nothing" {
     assert tasks.row(0) == "" && tasks.row(2) == ""
     assert choices.row(0) == "" && choices.row(2) == ""
 }
+
+test "many hints fill columns down half the screen and count the rest" {
+    let hints = Vec.new()
+    for i in 0..200u64 { hints.push(overlay_test_hint("k${i}.", "cd /p")) }
+    assert hint_rows(hints, 80u64, 20u64) == 10u64
+    let app = overlay_test_screen(80, 20) { mut v => draw_hints(hints, mut v) }
+    assert app.row(0).contains("k0.:cd /p")
+    assert app.row(1).contains("k1.:cd /p")
+    assert app.row(0).contains("k10.:cd /p")
+    // Six columns of ten rows; the last cell counts what is hidden.
+    assert app.row(9).contains("+141 more")
+    assert app.row(10).trim().is_empty()
+    assert hint_rows([], 80u64, 20u64) == 0u64
+}

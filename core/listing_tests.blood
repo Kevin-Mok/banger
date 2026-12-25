@@ -336,3 +336,10 @@ test "read_atimes reads access times in order and marks a vanished file -1" {
         assert at.len() == 3 && at[0] == 1000000000 && at[1] == -1 && at[2] > 0
     }
 }
+
+test "a run of more than 20 digits in a name does not crash the sort" {
+    let es: Vec<Entry> = [Entry { name: "b", kind: .File }, Entry { name: "1234567890123456789012345", kind: .File }, Entry { name: "2", kind: .File }]
+    sort_entries(mut es, ListOptions {})
+    assert es[0].name == "2"
+    assert es[1].name == "1234567890123456789012345"
+}

@@ -222,7 +222,7 @@ fn natural_key(name: str, ignore_case: bool) -> str {
         let j: u64 = i;
         if is_digit(name.byte(i)) {
             while j < n && is_digit(name.byte(j)) { j += 1 }
-            let zeros: u64 = 20 - (j - i);
+            let zeros: u64 = if j - i < 20 { 20 - (j - i) } else { 0 };
             let k: u64 = 0;
             while k < zeros { out.push("0"); k += 1 }
             out.push(name[i..j].clone());

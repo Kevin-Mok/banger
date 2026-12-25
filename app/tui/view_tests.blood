@@ -1,0 +1,128 @@
+namespace rb
+
+// Browser values are built by hand: the core functions they would come from may still be stubs.
+
+fn file(name: str) -> rbcore.Entry { rbcore.Entry { name: name.clone(), kind: .File } }
+
+fn folder(name: str) -> rbcore.Entry { rbcore.Entry { name: name.clone(), kind: .Dir } }
+
+/// Parent `/home/u` lists `a` and `p`, with `p` under the cursor. The current folder is `/home/u/p`.
+fn browser(files: Vec<rbcore.Entry>, cursor: u64) -> rbcore.Browser {
+    let cols = Map.new()
+    cols.insert("/home/u", rbcore.Column { path: "/home/u", entries: [folder("a"), folder("p")], cursor: 1, loaded: true })
+    cols.insert("/home/u/p", rbcore.Column { path: "/home/u/p", entries: files.clone(), cursor: cursor, loaded: true })
+    rbcore.Browser { tabs: [rbcore.Tab { path: "/home/u/p" }], columns: cols, marked: Set.new(), tagged: Map.new(), options: rbcore.ListOptions {} }
+}
+
+fn text_preview(s: str) -> rbcore.Preview {
+    rbcore.Preview.Text { lines: [[rbcore.Span { text: s.clone() }]], truncated: false }
+}
+
+fn screen(cols: u16, rows: u16, b: rbcore.Browser, p: rbcore.Preview) -> tui.TestApp<Msg> {
+    let app = tui.TestApp.new<Msg>(cols, rows)
+    app.draw { mut v => draw(b, p, Chrome {}, mut v) }
+    app
+}
+
+test "160 by 45 draws parent, current and preview side by side" {
+    let app = screen(160, 45, browser([file("x.txt")], 0), text_preview("hello there"))
+    assert app.contains("a")
+    assert app.contains("p")
+    let row = app.row(1)
+    assert row.contains("x.txt") && row.contains("hello there")
+}
+
+test "70 wide draws two columns and no preview" {
+    let app = screen(70, 24, browser([file("x.txt")], 0), text_preview("hello there"))
+    assert app.contains("x.txt")
+    assert !app.contains("hello there")
+}
+
+test "20 by 5 says too small" {
+    let app = screen(20, 5, browser([file("x.txt")], 0), .Empty)
+    assert app.contains("too small")
+}
+
+test "a marked file is drawn in a different style" {
+    let plain = screen(160, 45, browser([file("x.txt"), file("y")], 1), .Empty)
+    let b = browser([file("x.txt"), file("y")], 1)
+    b.marked.insert("/home/u/p/x.txt")
+    let marked = screen(160, 45, b, .Empty)
+    assert marked.ansi_str() != plain.ansi_str()
+}
+
+test "the live visual range is drawn in a different style from plain rows" {
+    let plain = screen(160, 45, browser([file("x.txt"), file("y")], 1), .Empty)
+    let b = browser([file("x.txt"), file("y")], 1)
+    b.visual = .Some(0)
+    let visual = screen(160, 45, b, .Empty)
+    assert visual.ansi_str() != plain.ansi_str()
+}
+
+test "only the selected row has a background" {
+    let app = screen(160, 45, browser([file("x.txt"), file("y")], 1), .Empty)
+    let s = app.ansi_str()
+    // `tui.Color.ansi(8)` is emitted as the bright-black background SGR `100`, and nothing
+    // else in this view sets a background of its own.
+    assert s.contains(";100m")
+    let other = screen(160, 45, browser([file("x.txt"), file("y")], 0), .Empty)
+    assert other.ansi_str() != s
+}
+
+test "an empty folder says so" {
+    let b = browser([], 0)
+    let app = screen(160, 45, b, .Empty)
+    assert app.contains("empty")
+}
+
+test "a denied folder shows its error" {
+    let b = browser([], 0)
+    b.columns.insert("/home/u/p", rbcore.Column { path: "/home/u/p", error: "Permission denied", loaded: true })
+    let app = screen(160, 45, b, .Empty)
+    assert app.contains("Permission denied")
+}
+
+test "wide characters keep the name and the preview on one row" {
+    let app = screen(160, 45, browser([file("日本語.txt")], 0), text_preview("hello"))
+    let row = app.row(1)
+    assert row.contains("日本語.txt") && row.contains("hello")
+}
+
+test "a long name keeps its extension and shortens in the middle" {
+    let long = "a_very_long_name_that_cannot_fit_in_a_narrow_column_at_all.tar.gz"
+    let app = screen(70, 24, browser([file(long)], 0), .Empty)
+    assert app.contains(".gz")
+    assert app.contains("…")
+    assert !app.contains(long)
+}
+
+test "100000 entries draw only the rows on screen" {
+    let files = Vec.new()
+    for i in 0..100000 { files.push(file("f${i}")) }
+    let app = screen(160, 45, browser(files, 0), .Empty)
+    assert app.contains("f1")
+    assert !app.contains("f5000")
+    // 45 rows minus the title and the status line is 43 list rows, so the last one drawn is f42.
+    assert app.contains("f42")
+    assert !app.contains("f43")
+}
+
+test "preview_area matches the preview column at 160 by 45" {
+    let a = preview_area(160, 45)
+    assert a.x == 80 && a.y == 1 && a.w == 80 && a.h == 43
+}
+
+test "preview_area is empty at 70 by 24 and 20 by 5" {
+    assert preview_area(70, 24).w == 0
+    assert preview_area(20, 5).w == 0
+    assert preview_area(20, 5).h == 0
+}
+
+test "draw leaves the preview area blank for an image" {
+    let app = screen(160, 45, browser([file("x.txt")], 0), rbcore.Preview.Image { png: "/tmp/x.png", width: 10, height: 10 })
+    let row = app.row(1)
+    assert row.len() >= 80
+    assert row[80..].trim() == ""
+}
+
+

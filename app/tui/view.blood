@@ -11,7 +11,313 @@ pub struct Chrome {
     progress: Option<rbcore.Progress> = .None
 }
 
-pub fn draw(_b: rbcore.Browser, _p: rbcore.Preview, _c: Chrome, mut v: tui.View<Msg>) { v.text("") }
+/// Wide enough for the parent column and the current column; below this the screen says so.
+priv fn view_fits(cols: u16, rows: u16) -> bool { cols >= 30u16 && rows >= 6u16 }
+
+pub fn draw(b: rbcore.Browser, p: rbcore.Preview, c: Chrome, mut v: tui.View<Msg>) {
+    let cols = v.width()
+    let rows = v.height()
+    if !view_fits(cols, rows) {
+        v.text_untrusted("too small", foreground: tui.Color.ansi(8))
+        return
+    }
+    let (parent_w, current_w, preview_w) = view_columns(cols)
+    let body_h = rows - 2u16
+    let here = view_here(b)
+    v.col(width: .Fill, height: .Fill) { v =>
+        v.text_untrusted(view_title(c, here), width: .Fill, height: .fixed(1), cut: .Right, bold: true)
+        v.col(width: .Fill, height: .fixed(body_h)) { v =>
+            v.row(width: .Fill, height: .Fill) { v =>
+                v.col(width: .fixed(parent_w), height: .Fill) { v =>
+                    view_column(mut v, b, view_parent(here), body_h, false, false)
+                }
+                v.col(width: .fixed(current_w), height: .Fill) { v =>
+                    view_column(mut v, b, here, body_h, true, true)
+                }
+                if preview_w > 0u16 {
+                    v.col(width: .fixed(preview_w), height: .Fill) { v =>
+                        view_preview(mut v, p, body_h)
+                    }
+                }
+            }
+        }
+        v.text_untrusted(view_status(b, c), width: .Fill, height: .fixed(1), cut: .Right, foreground: view_status_color(c))
+    }
+}
 
 /// Where the preview goes on a screen of this size, in cells.
-pub fn preview_area(_cols: u16, _rows: u16) -> ui.tokens.Area { ui.tokens.Area { x: 0, y: 0, w: 0, h: 0 } }
+pub fn preview_area(cols: u16, rows: u16) -> ui.tokens.Area {
+    if !view_fits(cols, rows) {
+        return ui.tokens.Area.zero()
+    }
+    let (parent_w, current_w, preview_w) = view_columns(cols)
+    if preview_w == 0u16 {
+        return ui.tokens.Area.zero()
+    }
+    ui.tokens.Area { x: parent_w + current_w, y: 1u16, w: preview_w, h: rows - 2u16 }
+}
+
+/// Widths of `(parent, current, preview)` in cells. The preview takes the last 4 of 8
+/// shares and only appears when it can hold a useful image; `draw` and `preview_area` both
+/// read the layout from here so they cannot drift apart.
+priv fn view_columns(cols: u16) -> (u16, u16, u16) {
+    let c = cols.to_u64()
+    if c >= 100u64 {
+        let parent_w = (c / 8u64).to_u16()
+        let current_w = ((c * 3u64) / 8u64).to_u16()
+        let preview_w = (c - parent_w.to_u64() - current_w.to_u64()).to_u16()
+        (parent_w, current_w, preview_w)
+    } else {
+        let parent_w = (c / 4u64).to_u16()
+        (parent_w, (c - parent_w.to_u64()).to_u16(), 0u16)
+    }
+}
+
+/// The first row a column shows: the browser's `top`, plus ranger's 8-row scroll margin,
+/// clamped to the list so the cursor stays on screen and the last page stays full.
+priv fn view_first_visible(col: rbcore.Column, height: u16) -> u64 {
+    let len = col.entries.len()
+    let h = height.to_u64()
+    if len == 0u64 || h == 0u64 { return 0u64 }
+    let cursor = if col.cursor >= len { len - 1u64 } else { col.cursor }
+    let margin = 8u64
+    let first = col.top
+    if first >= len { first = len - 1u64 }
+    if first > cursor { first = cursor }
+    if cursor >= margin && first > cursor - margin { first = cursor - margin }
+    if cursor + margin + 1u64 > h {
+        let lowest = cursor + margin + 1u64 - h
+        if first < lowest { first = lowest }
+    }
+    if len > h {
+        if first > len - h { first = len - h }
+    } else {
+        first = 0u64
+    }
+    if first > cursor { first = cursor }
+    first
+}
+
+/// Draws one column: its error, its empty or loading notice, or the rows the screen holds.
+priv fn view_column(mut v: tui.View<Msg>, b: rbcore.Browser, path: str, height: u16, current: bool, bar: bool) {
+    match b.columns.get_cloned_str(path) {
+        .None => ()
+        .Some(col) => {
+            if col.error.len() > 0u64 {
+                v.text_untrusted(col.error, width: .Fill, height: .fixed(1), cut: .Right, foreground: tui.Color.ansi(1))
+                return
+            }
+            let len = col.entries.len()
+            if len == 0u64 {
+                if !col.loaded {
+                    v.text_untrusted("loading", foreground: tui.Color.ansi(8))
+                } else {
+                    v.text_untrusted("empty", foreground: tui.Color.ansi(8))
+                }
+                return
+            }
+            let first = view_first_visible(col, height)
+            let end = if first + height.to_u64() > len { len } else { first + height.to_u64() }
+            for idx in first..end {
+                view_row(mut v, b, col, idx, current, bar)
+            }
+        }
+    }
+}
+
+/// Draws one visible row: icon, name, size and the column's right bar.
+priv fn view_row(mut v: tui.View<Msg>, b: rbcore.Browser, col: rbcore.Column, idx: u64, current: bool, bar: bool) {
+    let kind = col.entries[idx].kind
+    let dir = col.entries[idx].is_dir()
+    let in_visual = current && view_in_visual(b.visual, col.cursor, idx)
+    let selected = current && idx == col.cursor
+    let marked = b.marked.contains_str(view_join(col.path, col.entries[idx].name))
+    let background = if selected { tui.Color.ansi(8) } else { tui.Color.default() }
+    let foreground = if in_visual { tui.Color.ansi(6) } else if marked { tui.Color.ansi(1) } else { tui.Color.default() }
+    let bold = dir || (!current && idx == col.cursor)
+    let dim = in_visual && b.visual_reverse
+    v.row(width: .Fill, height: .fixed(1)) { v =>
+        let icon = rbcore.icon_for(col.entries[idx].name, kind)
+        if icon.glyph != 0u32 {
+            v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
+        }
+        v.text_untrusted(col.entries[idx].name, width: .Fill, height: .fixed(1), cut: .Middle, foreground: foreground, background: background, bold: bold, dim: dim)
+        if current {
+            v.text(view_size(col.entries[idx]), width: .fixed(6), height: .fixed(1), cut: .Right, align: .End, foreground: foreground, background: background)
+        }
+        if bar {
+            v.text("|", width: .fixed(1), height: .fixed(1), foreground: tui.Color.ansi(8))
+        }
+    }
+}
+
+/// Draws the preview column. An image keeps the whole area blank so the kitty bytes that
+/// `preview_area` places stay visible.
+priv fn view_preview(mut v: tui.View<Msg>, p: rbcore.Preview, height: u16) {
+    match p {
+        rbcore.Preview.Empty => ()
+        rbcore.Preview.Message { text, .. } => v.text_untrusted(text, width: .Fill, height: .fixed(1), cut: .Right)
+        rbcore.Preview.Text { lines, .. } => {
+            let shown = if lines.len() > height.to_u64() { height.to_u64() } else { lines.len() }
+            for i in 0..shown {
+                if view_line_clean(lines[i]) {
+                    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+                        for j in 0..lines[i].len() {
+                            v.span(lines[i][j].text, foreground: view_span_color(lines[i][j]))
+                        }
+                    }
+                } else {
+                    v.text_untrusted(view_line_text(lines[i]), width: .Fill, height: .fixed(1), cut: .Right)
+                }
+            }
+        }
+        rbcore.Preview.Image { .. } => ()
+        rbcore.Preview.Dir { entries, .. } => {
+            let shown = if entries.len() > height.to_u64() { height.to_u64() } else { entries.len() }
+            for i in 0..shown {
+                v.row(width: .Fill, height: .fixed(1)) { v =>
+                    let icon = rbcore.icon_for(entries[i].name, entries[i].kind)
+                    if icon.glyph != 0u32 {
+                        v.text(std.text.from_scalar(icon.glyph), width: .fixed(2), height: .fixed(1), foreground: view_icon_color(icon))
+                    }
+                    v.text_untrusted(entries[i].name, width: .Fill, height: .fixed(1), cut: .Middle, bold: entries[i].is_dir())
+                }
+            }
+        }
+    }
+}
+
+/// Whether row `idx` sits in the live visual range that runs from `b.visual` to the cursor.
+priv fn view_in_visual(start_at: Option<u64>, cursor: u64, idx: u64) -> bool {
+    match start_at {
+        .Some(start) => {
+            let lo = if start <= cursor { start } else { cursor }
+            let hi = if start <= cursor { cursor } else { start }
+            idx >= lo && idx <= hi
+        }
+        .None => false
+    }
+}
+
+/// The status line: the console when open, otherwise path, counts, message, progress and hints.
+priv fn view_status(b: rbcore.Browser, c: Chrome) -> str {
+    let out = std.text.with_capacity(160u64)
+    match c.console {
+        .Some(con) => {
+            out.push(":")
+            out.push(con.text)
+            return out
+        }
+        .None => ()
+    }
+    match b.visual {
+        .Some(_) => out.push("-- VISUAL -- "),
+        .None => ()
+    }
+    out.push(view_here(b))
+    out.push("  ")
+    out.push(view_count(b))
+    let marked = b.marked.len()
+    if marked > 0u64 { out.push("  ${marked} marked") }
+    if c.message.len() > 0u64 {
+        out.push("  ")
+        out.push(c.message)
+    }
+    match c.progress {
+        .Some(pr) => {
+            out.push("  ${pr.done}/${pr.total} ")
+            out.push(pr.path)
+        }
+        .None => ()
+    }
+    for hint in c.hints {
+        out.push("  ")
+        out.push(hint.0)
+        out.push(":")
+        out.push(hint.1)
+    }
+    out
+}
+
+/// `user@host: path`, dropping whichever part the chrome does not know.
+priv fn view_title(c: Chrome, here: str) -> str {
+    let out = std.text.with_capacity(96u64)
+    if c.user.len() > 0u64 { out.push(c.user) }
+    if c.host.len() > 0u64 {
+        if out.len() > 0u64 { out.push("@") }
+        out.push(c.host)
+    }
+    if out.len() > 0u64 { out.push(": ") }
+    out.push(here)
+    out
+}
+
+/// Red for a bad message, the terminal's own colour otherwise.
+priv fn view_status_color(c: Chrome) -> tui.Color {
+    if c.bad && c.message.len() > 0u64 { return tui.Color.ansi(1) }
+    tui.Color.default()
+}
+
+/// The row count of the current folder, for the status line.
+priv fn view_count(b: rbcore.Browser) -> str {
+    match b.columns.get_cloned_str(view_here(b)) {
+        .Some(col) => "${col.entries.len()} items",
+        .None => ""
+    }
+}
+
+/// The folder the current tab is in.
+priv fn view_here(b: rbcore.Browser) -> str {
+    if b.tab < b.tabs.len() { return b.tabs[b.tab].path.clone() }
+    "/"
+}
+
+/// The folder above `path`; empty when there is none.
+priv fn view_parent(path: str) -> str {
+    if !std.text.matches_at(path, 0u64, "/") { return "" }
+    if path.len() <= 1u64 { return "" }
+    let parts = std.text.split(path, "/")
+    let n = parts.len()
+    if n <= 2u64 { return "/" }
+    "/${std.text.join(parts.slice(1u64, n - 1u64), "/")}"
+}
+
+/// One entry path inside a column folder.
+priv fn view_join(dir: str, name: str) -> str {
+    if std.text.ends_with(dir, "/") { return "${dir}${name}" }
+    "${dir}/${name}"
+}
+
+/// The size text for the right of the current column; folders and unloaded sizes stay blank.
+priv fn view_size(e: rbcore.Entry) -> str {
+    if e.is_dir() { return "" }
+    rbcore.human_size(e.size)
+}
+
+/// Draws every line of a preview span list that still holds a terminal hazard: it takes the
+/// sanitized plain path, so only clean text reaches `View.span`.
+priv fn view_line_clean(line: Vec<rbcore.Span>) -> bool {
+    for span in line {
+        if terminal.has_term_hazard(span.text) { return false }
+    }
+    true
+}
+
+/// A whole preview line as plain text, for the sanitized fallback.
+priv fn view_line_text(line: Vec<rbcore.Span>) -> str {
+    let out = std.text.with_capacity(64u64)
+    for span in line { out.push(span.text) }
+    out
+}
+
+/// `Span.fg` is `0x01RRGGBB`; `0` keeps the terminal's own colour.
+priv fn view_span_color(span: rbcore.Span) -> tui.Color {
+    if span.fg == 0u32 { return tui.Color.default() }
+    tui.Color.hex(span.fg & 0x00ff_ffffu32)
+}
+
+/// `Icon.color` is `0x01RRGGBB`; `0` keeps the terminal's own colour.
+priv fn view_icon_color(icon: rbcore.Icon) -> tui.Color {
+    if icon.color == 0u32 { return tui.Color.default() }
+    tui.Color.hex(icon.color & 0x00ff_ffffu32)
+}

@@ -1,0 +1,217 @@
+/// How to open files: a rifle rule or a shell line becomes one launch.
+/// The card `launch-plan` in plans/banger.md holds the contract.
+namespace bangercore
+
+/// `line` runs as `sh -c LINE banger ARG...`, so file names only ever arrive as `"$@"`.
+pub struct Launch {
+    line: str
+    args: Vec<str> = []
+    fork: bool = false
+    pager: bool = false
+    wait: bool = false
+    terminal: bool = false
+    silent: bool = false
+}
+
+/// `file --mime-type` is stopped after this long, so a hung binary cannot stall a preview.
+const MIME_TIMEOUT_NS: u64 = 2_000_000_000
+/// The execute bits of a POSIX mode.
+const EXEC_BITS: u16 = 0x49u16
+
+/// First fit, or the entry `app` names: a number into the matching list, a label, or a program.
+pub fn plan_open(rules: Vec<Rule>, paths: Vec<str>, mime: str, app: str, c: OpenContext) -> Option<Launch> {
+    if paths.is_empty() { return Option.None }
+    let pick = std.text.trim(app)
+    let found = choose(rules, paths[0].clone(), mime, c)
+    if pick.is_empty() {
+        if found.is_empty() { return Option.None }
+        return Option.Some(launch_choice(found[0].clone(), paths))
+    }
+    if launch_digits(pick) {
+        let n = try { std.text.parse_u64(pick)? } catch {
+            std.Malformed { .. } => return Option.None,
+            std.Overflow { .. } => return Option.None,
+        }
+        if n == 0u64 || n > found.len() { return Option.None }
+        return Option.Some(launch_choice(found[n - 1u64].clone(), paths))
+    }
+    let hit = found.len()
+    let i = 0u64
+    while i < found.len() {
+        if found[i].label == pick { hit = i }
+        i += 1u64
+    }
+    if hit < found.len() {
+        return Option.Some(launch_choice(found[hit].clone(), paths))
+    }
+    Option.Some(launch_program(pick, paths))
+}
+
+/// A shell line keeps its flags. Args stay empty: the command reads nothing else.
+pub fn plan_shell(line: str, flags: str) -> Launch {
+    let l = Launch { line: line.clone() }
+    launch_shell_flags(mut l, flags)
+    l
+}
+
+/// The program of every rule, in file order and once each, for `OpenContext.has`.
+pub fn rifle_tools(rules: Vec<Rule>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let seen: Set<str> = Set.new()
+    for r in rules {
+        let words = r.command.split_whitespace()
+        if words.is_empty() { continue }
+        let first = words[0].clone()
+        if !launch_bare_program(first) { continue }
+        if seen.contains(first) { continue }
+        let _ = seen.insert(first.clone())
+        out.push(first)
+    }
+    out
+}
+
+/// The tool names that exist as an executable regular file in one of the PATH folders.
+pub fn found_tools(names: Vec<str>, path_env: str) -> Set<str> needs { std.sys.Fs } {
+    let found: Set<str> = Set.new()
+    let candidates = names.clone()
+    let dirs = path_env.split(":")
+    for name in move candidates {
+        if name.is_empty() || name.contains("/") { continue }
+        let hit = false
+        for dir in dirs {
+            if dir.is_empty() { continue }
+            if launch_is_executable(std.path.join(dir, name)) { hit = true }
+        }
+        if hit { let _ = found.insert(name) }
+    }
+    found
+}
+
+/// `file --mime-type` on one path. A missing tool, a timeout or a non-zero exit answers empty.
+pub fn mime_of(path: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("file")
+    std.sys.arg(mut cmd, "--mime-type")
+    std.sys.arg(mut cmd, "-b")
+    std.sys.arg(mut cmd, "-L")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, path)
+    std.sys.timeout(mut cmd, MIME_TIMEOUT_NS)
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+        std.sys.Nonzero { .. } => return "",
+    }
+    let text = std.text.trim(out.stdout)
+    // `file` exits 0 even for a missing path and prints a sentence. A MIME type has no space.
+    if text.contains(" ") || !text.contains("/") { return "" }
+    text
+}
+
+/// A matching rule's command, run as `sh -c` with the paths as `"$@"`.
+priv fn launch_choice(ch: Choice, paths: Vec<str>) -> Launch {
+    let l = Launch { line: ch.command.clone(), args: paths.clone() }
+    launch_rifle_flags(mut l, ch.flags)
+    l
+}
+
+/// A program the user typed. Its trailing one-letter words are rifle flags.
+priv fn launch_program(app: str, paths: Vec<str>) -> Launch {
+    let words = app.split_whitespace()
+    let keep = words.len()
+    let flag_words: Vec<str> = Vec.new()
+    while keep > 1u64 && launch_flag_word(words[keep - 1u64].clone()) {
+        flag_words.push(words[keep - 1u64].clone())
+        keep -= 1u64
+    }
+    let kept: Vec<str> = Vec.new()
+    for i in 0..keep { kept.push(words[i].clone()) }
+    let prog = std.text.join(kept, " ")
+    let l = Launch { line: std.text.concat(prog, r#" "$@""#), args: paths.clone() }
+    // The words were stripped from the end, so apply them back to front to keep their order.
+    let k = flag_words.len()
+    while k > 0u64 {
+        k -= 1u64
+        launch_rifle_flags(mut l, flag_words[k].clone())
+    }
+    l
+}
+
+/// Whether `text` is a run of ASCII digits, so a number is meant as an entry, not a program.
+priv fn launch_digits(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+/// A first word usable as a program name: no variable, quote, option or path in it.
+priv fn launch_bare_program(name: str) -> bool {
+    if name.is_empty() { return false }
+    if name.contains("/") || name.contains("$") || name.contains("=") { return false }
+    let first = name.byte(0)
+    first != 34u8 && first != 39u8 && first != 96u8
+}
+
+/// A single letter that rifle and shell flags know.
+priv fn launch_flag_word(word: str) -> bool {
+    if word.len() != 1u64 { return false }
+    let b = word.byte(0)
+    let c = if launch_upper(b) { b + 32u8 } else { b }
+    c == 99u8 || c == 102u8 || c == 112u8 || c == 114u8 || c == 115u8 || c == 116u8 || c == 119u8
+}
+
+priv fn launch_upper(b: u8) -> bool { b >= 65u8 && b <= 90u8 }
+
+priv fn launch_letter(b: u8) -> bool {
+    launch_upper(b) || (b >= 97u8 && b <= 122u8)
+}
+
+/// Applies one flag letter. `Some(on)` only for `c`, which the caller acts on.
+priv fn launch_apply_one(mut l: Launch, letter: u8) -> Option<bool> {
+    let upper = launch_upper(letter)
+    let base = if upper { letter + 32u8 } else { letter }
+    let on = !upper
+    if base == 99u8 { return Option.Some(on) }
+    if base == 102u8 { l.fork = on } else if base == 112u8 { l.pager = on }
+    else if base == 115u8 { l.silent = on } else if base == 116u8 { l.terminal = on }
+    else if base == 119u8 { l.wait = on }
+    // `r` (root) has no Launch field; it is accepted and ignored.
+    Option.None
+}
+
+/// Rifle flags are bare letters, possibly several in one word.
+priv fn launch_rifle_flags(mut l: Launch, flags: str) {
+    let current = false
+    for i in 0..flags.len() {
+        let b = flags.byte(i)
+        if launch_letter(b) {
+            match launch_apply_one(mut l, b) {
+                .Some(on) => current = on,
+                .None => {},
+            }
+        }
+    }
+    if current && l.args.len() > 1u64 { l.args = l.args.slice(0u64, 1u64) }
+}
+
+/// Shell flags are written after a dash, as `-f -p -s -w -t`; `-tT` is one token of letters.
+priv fn launch_shell_flags(mut l: Launch, flags: str) {
+    let i = 0u64
+    while i < flags.len() {
+        if flags.byte(i) == 45u8 {
+            while i + 1u64 < flags.len() && launch_letter(flags.byte(i + 1u64)) {
+                let _ = launch_apply_one(mut l, flags.byte(i + 1u64))
+                i += 1u64
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// A regular file (following a link) with at least one execute bit.
+priv fn launch_is_executable(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is std.sys.FileKind.File) { return false }
+    (st.mode & EXEC_BITS) != 0u16
+}

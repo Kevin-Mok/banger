@@ -1,0 +1,264 @@
+namespace bangercore
+
+bundle launch_test_env = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks }
+
+fn launch_test_ctx(programs: Vec<str>, terminal: bool, x11: bool) -> OpenContext {
+    let has: Set<str> = Set.new()
+    for p in programs { let _ = has.insert(p.clone()) }
+    OpenContext { has: has, x11: x11, terminal: terminal }
+}
+
+fn launch_test_open(text: str, app: str, paths: Vec<str>) -> Option<Launch> {
+    plan_open(parse_rifle(text), paths, "text/plain", app, launch_test_ctx(Vec.new(), false, true))
+}
+
+fn launch_test_pick(text: str, app: str, paths: Vec<str>) -> Launch {
+    match launch_test_open(text, app, paths) {
+        .Some(l) => l,
+        .None => { assert false; plan_shell("", "") },
+    }
+}
+
+fn launch_test_chmod(path: str, mode: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, mode)
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+/// Runs the launch the way the app will: `sh -c LINE banger ARG...` inside `root`.
+fn launch_test_run_sh(root: str, l: Launch) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, l.line)
+    std.sys.arg(mut cmd, "banger")
+    for a in l.args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, root)
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+test "an empty app takes the first matching rule and passes the paths as args" {
+    let l = launch_test_pick("ext txt = first\next txt = second", "", ["/w/a.txt", "/w/b.txt"])
+    assert l.line == "first"
+    assert l.args.len() == 2 && l.args[0] == "/w/a.txt" && l.args[1] == "/w/b.txt"
+    assert !l.fork && !l.pager && !l.wait && !l.terminal && !l.silent
+}
+
+test "nothing fits: no rule and no app, or no paths" {
+    assert launch_test_open("ext py = python", "", ["/w/a.txt"]).is_none()
+    assert launch_test_open("", "", ["/w/a.txt"]).is_none()
+    assert launch_test_open("ext txt = x", "", []).is_none()
+}
+
+test "a number picks that entry of the matching list, not a file line" {
+    let text = "ext py = PY\next txt = A\nname .* = B"
+    assert launch_test_pick(text, "1", ["/w/a.txt"]).line == "A"
+    assert launch_test_pick(text, " 2 ", ["/w/a.txt"]).line == "B"
+}
+
+test "a number of zero or past the end is refused" {
+    assert launch_test_open("ext txt = A", "0", ["/w/a.txt"]).is_none()
+    assert launch_test_open("ext txt = A", "2", ["/w/a.txt"]).is_none()
+    assert launch_test_open("ext txt = A", "99999999999999999999999999", ["/w/a.txt"]).is_none()
+}
+
+test "a label picks its choice and does not depend on position" {
+    let text = "label editor, ext txt = first\nlabel viewer, ext txt = second"
+    let l = launch_test_pick(text, "viewer", ["/w/a.txt"])
+    assert l.line == "second"
+}
+
+test "an app that is no label falls through to a program" {
+    assert launch_test_pick("label editor, ext txt = first", "glow", ["/w/a.txt"]).line == r#"glow "$@""#
+}
+
+test "a program name gets quoted arguments appended, never the file name in the line" {
+    let hostile = "/w/x'; rm -rf ~; echo '.txt"
+    let l = launch_test_pick("", "evince f", [hostile.clone()])
+    assert l.line == r#"evince "$@""#
+    assert l.fork && !l.terminal && !l.pager && !l.wait && !l.silent
+    assert l.args.len() == 1 && l.args[0] == hostile
+    assert !l.line.contains("rm -rf")
+}
+
+test "a program may have several words and several flags" {
+    let l = launch_test_pick("", "kitty +kitten icat t r", ["/w/x.png"])
+    assert l.line == r#"kitty +kitten icat "$@""#
+    assert l.terminal && !l.fork
+}
+
+test "a lone flag word is still the program" {
+    let l = launch_test_pick("", "f", ["/w/x"])
+    assert l.line == r#"f "$@""#
+    assert !l.fork
+}
+
+test "an uppercase rifle flag turns its lowercase flag off, last one wins" {
+    assert !launch_test_pick("", "code f F", ["/w/x"]).fork
+    assert launch_test_pick("", "code F f", ["/w/x"]).fork
+}
+
+test "the c flag opens the current file only" {
+    let l = launch_test_pick("", "nvim c", ["/w/a", "/w/b", "/w/c"])
+    assert l.line == r#"nvim "$@""#
+    assert l.args.len() == 1 && l.args[0] == "/w/a"
+}
+
+test "a rule's fork and terminal flags reach the launch" {
+    let l = launch_test_pick("flag f, ext txt = open", "", ["/w/a.txt"])
+    assert l.line == "open"
+    assert l.fork && !l.terminal
+    assert launch_test_pick("flag t, ext txt = open", "", ["/w/a.txt"]).terminal
+}
+
+test "a shell line is kept exactly as typed and carries no args" {
+    let l = plan_shell("echo \"a; b\"\nnext", "")
+    assert l.line == "echo \"a; b\"\nnext"
+    assert l.args.len() == 0
+    assert !l.fork && !l.pager && !l.wait && !l.terminal && !l.silent
+}
+
+test "each shell flag sets its own field" {
+    let l = plan_shell("df", "-f -p -s -w -t")
+    assert l.line == "df"
+    assert l.fork && l.pager && l.silent && l.wait && l.terminal
+}
+
+test "an uppercase shell flag turns it off, and the last mention wins" {
+    assert !plan_shell("x", "-f -F").fork
+    assert plan_shell("x", "-F -f").fork
+    assert !plan_shell("x", "-p -P").pager
+    assert !plan_shell("x", "-tT").terminal
+}
+
+test "a shell flag needs its dash and unknown letters do nothing" {
+    assert !plan_shell("x", "f p s w t").fork
+    assert !plan_shell("x", "f p s w t").terminal
+    assert !plan_shell("x", "-x -z -q").fork
+    assert plan_shell("x", "-p -x").pager
+}
+
+test "the tools come from the first word of each rule, once each, in order" {
+    let text = "ext py = python -- \"$1\"\next txt = nvim -- \"$@\"\nname .* = python -- \"$@\"\nlabel x, ext md = glow"
+    assert rifle_tools(parse_rifle(text)) == ["python", "nvim", "glow"]
+}
+
+test "variables, quoted words and paths are not tools" {
+    let text = r#"ext txt = "$EDITOR" -- "$@"
+ext md = $TERM -- "$@"
+ext json = ./run
+ext log = /usr/bin/less"#
+    assert rifle_tools(parse_rifle(text)) == []
+    assert rifle_tools(parse_rifle("ext sh = sh -c 'x'")) == ["sh"]
+}
+
+test "found_tools finds executables across PATH folders, with an empty segment and a trailing colon" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_tools")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/bin")?
+        std.sys.Fs.make_dir_all("$root/bin2")?
+        std.sys.Fs.make_dir_all("$root/empty")?
+        std.sys.write_text("$root/bin/alpha", "#!/bin/sh\n")?
+        launch_test_chmod("$root/bin/alpha", "755")?
+        std.sys.write_text("$root/bin2/beta", "")?
+        launch_test_chmod("$root/bin2/beta", "755")?
+        let path_env = "$root/bin:$root/empty::$root/bin2:"
+        let found = found_tools(["alpha", "beta", "gamma"], path_env)
+        assert found.contains("alpha") && found.contains("beta")
+        assert !found.contains("gamma")
+        assert found.len() == 2
+    }
+}
+
+test "found_tools ignores folders, plain files, subpaths and duplicates" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_tools2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.Fs.make_dir_all("$root/bin")?
+        std.sys.Fs.make_dir_all("$root/bin/tooldir")?
+        std.sys.write_text("$root/bin/plain", "")?
+        launch_test_chmod("$root/bin/plain", "644")?
+        std.sys.write_text("$root/bin/run", "")?
+        launch_test_chmod("$root/bin/run", "700")?
+        let found = found_tools(["tooldir", "plain", "run", "run", "bin/run", "/bin/sh"], "$root/bin")
+        assert found.contains("run")
+        assert !found.contains("tooldir") && !found.contains("plain")
+        assert !found.contains("bin/run") && !found.contains("/bin/sh")
+        assert found.len() == 1
+    }
+}
+
+test "mime_of asks file for the type and trims its answer" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_mime")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        std.sys.write_text("$root/a.txt", "hello\n")?
+        assert mime_of("$root/a.txt") == "text/plain"
+    }
+}
+
+test "mime_of survives a space, a leading dash, a newline and escape codes in the name" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_mime2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        for name in ["-a b.txt", "a\nb.txt", "bad\u{1b}[31m.txt"] {
+            std.sys.write_text("$root/$name", "hello\n")?
+            assert mime_of("$root/$name") == "text/plain"
+        }
+    }
+}
+
+test "mime_of answers empty for a path that is not there" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_mime3")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        assert mime_of("$root/missing.txt") == ""
+    }
+}
+
+test "a name with quotes and a shell command reaches sh as one argument and runs nothing" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_sh")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let name = "x'; touch pwned; echo '.txt"
+        std.sys.write_text("$root/$name", "hello\n")?
+        let l = launch_test_pick(r#"ext txt = printf '%s' "$@""#, "", ["$root/$name"])
+        assert launch_test_run_sh(root, l)? == "$root/$name"
+        assert !std.sys.Fs.exists("$root/pwned")?
+    }
+}
+
+test "spaces, percent signs and escape codes stay literal arguments" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_sh2")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        for name in ["a b%s.txt", "bad\u{1b}[31m.txt"] {
+            std.sys.write_text("$root/$name", "hello\n")?
+            let l = launch_test_pick(r#"ext txt = printf '%s' "$@""#, "", ["$root/$name"])
+            assert launch_test_run_sh(root, l)? == "$root/$name"
+        }
+    }
+}
+
+test "a leading dash and a newline stay inside one argument" {
+    provide { launch_test_env } {
+        let td = std.r#test.TempDir.with_prefix("rb_launch_sh3")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        for name in ["-rf.txt", "a\nb.txt"] {
+            std.sys.write_text("$root/$name", "hello\n")?
+            let l = launch_test_pick(r#"ext txt = printf '%s' "$@""#, "", ["$root/$name"])
+            assert launch_test_run_sh(root, l)? == "$root/$name"
+        }
+    }
+}

@@ -14,6 +14,12 @@ fn v3(move a: Entry, move b: Entry, move c: Entry) -> Vec<Entry> {
     v
 }
 
+fn listing_test_v5(move a: Entry, move b: Entry, move c: Entry, move d: Entry, move e: Entry) -> Vec<Entry> {
+    let v: Vec<Entry> = Vec.new();
+    v.push(move a); v.push(move b); v.push(move c); v.push(move d); v.push(move e);
+    v
+}
+
 fn names_of(move es: Vec<Entry>) -> str {
     let out: Vec<str> = Vec.new();
     for i in 0..es.len() { out.push(es[i].name.clone()) }
@@ -30,6 +36,16 @@ fn fresh_root(prefix: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.
     std.r#test.TempDir.keep(move d)
 }
 
+fn listing_test_touch_atime(path: str, at: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("touch")
+    std.sys.arg(mut cmd, "-a")
+    std.sys.arg(mut cmd, "-d")
+    std.sys.arg(mut cmd, "@$at")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
 test "natural order puts 2 before 10" {
     assert sorted(v3(file_at("f10", 0, 0), file_at("f2", 0, 0), file_at("f1", 0, 0)), ListOptions {}) == "f1,f2,f10"
 }
@@ -44,20 +60,53 @@ test "basename order is case sensitive when asked" {
     assert sorted(es, ListOptions { sort: .Basename, ignore_case: false }) == "B,a,c"
 }
 
-test "size order is smallest first" {
+test "size order is largest first" {
     let es = v3(file_at("x", 5, 0), file_at("y", 1, 0), file_at("z", 3, 0));
-    assert sorted(es, ListOptions { sort: .Size }) == "y,z,x"
+    assert sorted(es, ListOptions { sort: .Size }) == "x,z,y"
 }
 
-test "mtime order is oldest first" {
+test "reverse flips size order to smallest first" {
+    let es = v3(file_at("x", 5, 0), file_at("y", 1, 0), file_at("z", 3, 0));
+    assert sorted(es, ListOptions { sort: .Size, reverse: true }) == "y,z,x"
+}
+
+test "reverse keeps folders first for size order" {
+    let d = Entry { name: "d", kind: .Dir, size: 0 };
+    let es = v3(move d, file_at("x", 5, 0), file_at("y", 1, 0));
+    assert sorted(es, ListOptions { sort: .Size, reverse: true }) == "d,y,x"
+}
+
+test "mtime order is newest first" {
     let es = v3(file_at("x", 0, 30), file_at("y", 0, 10), file_at("z", 0, 20));
-    assert sorted(es, ListOptions { sort: .Mtime }) == "y,z,x"
+    assert sorted(es, ListOptions { sort: .Mtime }) == "x,z,y"
 }
 
-test "ctime order uses the change time" {
+test "ctime order uses the change time, newest first" {
     let a = Entry { name: "a", kind: .File, ctime_ns: 9, mtime_ns: 1 };
     let b = Entry { name: "b", kind: .File, ctime_ns: 2, mtime_ns: 9 };
-    assert sorted(v2(move a, move b), ListOptions { sort: .Ctime }) == "b,a"
+    assert sorted(v2(move a, move b), ListOptions { sort: .Ctime }) == "a,b"
+}
+
+test "atime order is newest first and reverse flips it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-atime-order")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "a"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "b"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "c"), "x")?;
+        listing_test_touch_atime(std.path.join(root.clone(), "a"), "1000000100")?;
+        listing_test_touch_atime(std.path.join(root.clone(), "b"), "1000000200")?;
+        listing_test_touch_atime(std.path.join(root.clone(), "c"), "1000000300")?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Atime })?;
+        assert names_of(es) == "c,b,a"
+        let back = list_dir(root.clone(), ListOptions { sort: .Atime, reverse: true })?;
+        assert names_of(back) == "a,b,c"
+    }
+}
+
+test "random order is a fixed hash of the name, not the input order" {
+    let es = listing_test_v5(file_at("a", 0, 0), file_at("b", 0, 0), file_at("c", 0, 0), file_at("d", 0, 0), file_at("e", 0, 0));
+    assert sorted(es, ListOptions { sort: .Random }) == "e,d,a,c,b"
 }
 
 test "type order is by kind, then name" {
@@ -180,4 +229,110 @@ test "human_size rounds large kilobyte values" {
 
 test "human_size prints megabytes" {
     assert human_size(1897923) == "1.81 M"
+}
+
+test "hidden_re alone decides, so a dotfile stays visible when it does not match" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-re-dot")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), ".h"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename, hidden_re: "^tmp" })?;
+        assert names_of(es) == ".h"
+    }
+}
+
+test "show_hidden lists names that hidden_re matches and marks them hidden" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-re-show")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.write_text(std.path.join(root.clone(), "tmp1"), "x")?;
+        std.sys.write_text(std.path.join(root.clone(), "keep"), "x")?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename, show_hidden: true, hidden_re: "^tmp" })?;
+        assert names_of(es.clone()) == "keep,tmp1" && !es[0].hidden && es[1].hidden
+    }
+}
+
+test "a link to a file with no read permission is a LinkFile" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-noperm")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        let target = std.path.join(root.clone(), "secret");
+        std.sys.write_text(target.clone(), "x")?;
+        let cmd = std.sys.command("chmod")
+        std.sys.arg(mut cmd, "000")
+        std.sys.arg(mut cmd, "--")
+        std.sys.arg(mut cmd, target.clone())
+        let _ = std.sys.Process.run(cmd)?;
+        std.sys.Fs.symlink("secret", std.path.join(root.clone(), "alias"))?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename })?;
+        assert names_of(es.clone()) == "alias,secret" && es[0].kind is .LinkFile
+    }
+}
+
+test "a link to a FIFO is a LinkFile and does not hang" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-fifo")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        let fifo = std.path.join(root.clone(), "pipe");
+        let mk = std.sys.command("mkfifo")
+        std.sys.arg(mut mk, "--")
+        std.sys.arg(mut mk, fifo.clone())
+        let _ = std.sys.Process.run(mk)?;
+        let chmod = std.sys.command("chmod")
+        std.sys.arg(mut chmod, "000")
+        std.sys.arg(mut chmod, "--")
+        std.sys.arg(mut chmod, fifo.clone())
+        let _ = std.sys.Process.run(chmod)?;
+        std.sys.Fs.symlink("pipe", std.path.join(root.clone(), "pipe_link"))?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename })?;
+        assert names_of(es.clone()) == "pipe,pipe_link" && es[1].kind is .LinkFile
+    }
+}
+
+test "a symlink loop is LinkBroken and does not fail the folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-loop")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        std.sys.Fs.symlink("b", std.path.join(root.clone(), "a"))?;
+        std.sys.Fs.symlink("a", std.path.join(root.clone(), "b"))?;
+        std.sys.write_text(std.path.join(root.clone(), "ok"), "x")?;
+        let es = list_dir(root.clone(), ListOptions { sort: .Basename })?;
+        assert names_of(es.clone()) == "a,b,ok" && es[0].kind is .LinkBroken
+    }
+}
+
+test "human_size drops trailing zeros" {
+    assert human_size(10) == "10 B" && human_size(1536) == "1.5 K" && human_size(2048) == "2 K"
+}
+
+test "human_size keeps three significant digits" {
+    assert human_size(10234) == "9.99 K" && human_size(102400) == "100 K"
+}
+
+test "human_size rounds up to the next unit at the edge" {
+    assert human_size(10239) == "10 K" && human_size(1000000) == "977 K"
+}
+
+test "read_atimes reads access times in order and marks a vanished file -1" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = fresh_root("rb-list-atime")?;
+        defer { let _ = try std.sys.Fs.remove_tree(root.clone()) };
+        let a = std.path.join(root.clone(), "a");
+        let c = std.path.join(root.clone(), "c");
+        std.sys.write_text(a.clone(), "x")?;
+        std.sys.write_text(c.clone(), "x")?;
+        let touch = std.sys.command("touch")
+        std.sys.arg(mut touch, "-a")
+        std.sys.arg(mut touch, "-d")
+        std.sys.arg(mut touch, "@1000000000")
+        std.sys.arg(mut touch, "--")
+        std.sys.arg(mut touch, a.clone())
+        let _ = std.sys.Process.run(touch)?;
+        let gone = std.path.join(root.clone(), "gone");
+        let paths: Vec<str> = Vec.new();
+        paths.push(a.clone()); paths.push(gone.clone()); paths.push(c.clone());
+        let at = listing_read_atimes(paths)?;
+        assert at.len() == 3 && at[0] == 1000000000 && at[1] == -1 && at[2] > 0
+    }
 }

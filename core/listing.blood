@@ -5,26 +5,54 @@ namespace rbcore
 pub fn list_dir(path: str, o: ListOptions) -> Vec<Entry> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let names = std.sys.Fs.list(path)?;
     let re = hidden_matcher(o.hidden_re);
-    let out: Vec<Entry> = Vec.new();
+    let re_set: bool = !o.hidden_re.is_empty();
+    let shown: Vec<str> = Vec.new();
+    let hid: Vec<bool> = Vec.new();
     for i in 0..names.len() {
         let name = names[i].name.clone();
-        if name.starts_with(".") && !o.show_hidden { continue }
         if !o.filter.is_empty() && !name.contains(o.filter) { continue }
-        if matches_hidden(re, name) { continue }
-        let full = std.path.join(path, name);
-        let found = stat_entry(full, name, names[i].hidden)?;
-        match found {
+        // A set hidden_re alone decides; otherwise dot names are hidden.
+        let h: bool = if re_set { matches_hidden(re, name) } else { names[i].hidden || name.starts_with(".") };
+        if h && !o.show_hidden { continue }
+        shown.push(name);
+        hid.push(h);
+    }
+    let atimes: Map<str, i64> = Map.new();
+    if listing_wants_atime(o) {
+        let paths: Vec<str> = Vec.new();
+        for i in 0..shown.len() { paths.push(std.path.join(path, shown[i].clone())) }
+        let vals = listing_read_atimes(paths)?;
+        for i in 0..shown.len() { atimes.insert(shown[i].clone(), vals[i]) }
+    }
+    let out: Vec<Entry> = Vec.new();
+    for i in 0..shown.len() {
+        let full = std.path.join(path, shown[i].clone());
+        match stat_entry(full, shown[i].clone(), hid[i]) {
             Option.Some(e) => out.push(e),
             Option.None => {},
         }
     }
-    sort_entries(mut out, o);
+    listing_sort_entries(mut out, o, atimes);
     out
 }
 
 /// Sorts `es` in place. Folders come first when `dirs_first` is set; `reverse` flips the order within each group.
+/// Atime needs paths, so `list_dir` supplies them; here every entry reads as atime 0.
 pub fn sort_entries(mut es: Vec<Entry>, o: ListOptions) {
-    es.sort_by_key(|e| -> str { sort_key(e, o) });
+    let atimes: Map<str, i64> = Map.new();
+    listing_sort_entries(mut es, o, atimes)
+}
+
+fn listing_wants_atime(o: ListOptions) -> bool {
+    match o.sort {
+        SortKey.Atime => true,
+        _ => false,
+    }
+}
+
+/// Sorts with atimes, keyed by entry name. `list_dir` fills the map; other callers pass an empty one.
+fn listing_sort_entries(mut es: Vec<Entry>, o: ListOptions, atimes: Map<str, i64>) {
+    es.sort_by_key(|e| -> str { sort_key(e, o, atimes) });
     if !o.reverse { return }
     let dirs: Vec<Entry> = Vec.new();
     let rest: Vec<Entry> = Vec.new();
@@ -44,24 +72,49 @@ pub fn count_items(path: str) -> Option<u64> needs { std.sys.Fs } {
     try { Option.Some(std.sys.Fs.list(path)?.len()) } catch { std.sys.IoError { .. } => Option.None }
 }
 
-/// Three significant digits, base 1024: `131 B`, `47.7 K`, `1.81 M`.
+/// Three significant digits, base 1024, trailing zeros dropped: `131 B`, `2 K`, `47.7 K`, `1.81 M`.
 pub fn human_size(bytes: u64) -> str {
     if bytes < 1024 { return "$bytes B" }
     let v: f64 = bytes.to_f64();
     let unit: str = "K";
     v = v / 1024.0;
-    if v >= 1024.0 { v = v / 1024.0; unit = "M" }
-    if v >= 1024.0 { v = v / 1024.0; unit = "G" }
-    if v >= 1024.0 { v = v / 1024.0; unit = "T" }
-    if v >= 100.0 { return "${(v + 0.5).to_u64()} $unit" }
-    if v >= 10.0 {
-        let t: u64 = (v * 10.0 + 0.5).to_u64();
-        return "${t / 10}.${t % 10} $unit"
+    while v >= 1024.0 {
+        v = v / 1024.0;
+        unit = listing_next_unit(unit);
     }
-    let t: u64 = (v * 100.0 + 0.5).to_u64();
-    let frac: u64 = t % 100;
-    let pad: str = if frac < 10 { "0" } else { "" };
-    "${t / 100}.$pad$frac $unit"
+    // Rounding 1023.5 K or more would print four digits, so move up a unit first.
+    if v >= 1023.5 {
+        v = v / 1024.0;
+        unit = listing_next_unit(unit);
+    }
+    let text: str = "";
+    if v >= 100.0 {
+        text = "${(v + 0.5).to_u64()}"
+    } else if v >= 10.0 {
+        let t: u64 = (v * 10.0 + 0.5).to_u64();
+        if t % 10 == 0 { text = "${t / 10}" } else { text = "${t / 10}.${t % 10}" }
+    } else {
+        let t: u64 = (v * 100.0 + 0.5).to_u64();
+        let frac: u64 = t % 100;
+        if frac == 0 {
+            text = "${t / 100}"
+        } else if frac % 10 == 0 {
+            text = "${t / 100}.${frac / 10}"
+        } else {
+            let pad: str = if frac < 10 { "0" } else { "" };
+            text = "${t / 100}.$pad$frac"
+        }
+    }
+    "$text $unit"
+}
+
+fn listing_next_unit(unit: str) -> str {
+    match unit {
+        "K" => "M",
+        "M" => "G",
+        "G" => "T",
+        _ => "P",
+    }
 }
 
 /// `.None` means the pattern hides nothing. An invalid pattern is not reported.
@@ -80,26 +133,20 @@ fn matches_hidden(re: Option<regex.Matcher>, name: str) -> bool {
     }
 }
 
-/// Reads one entry's metadata. `.None` when it vanished between the listing and the stat.
-fn stat_entry(full: str, move name: str, os_hidden: bool) -> Option<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Reads one entry's metadata. `.None` when it vanished or cannot be read, so one odd entry
+/// never fails the whole folder.
+fn stat_entry(full: str, move name: str, hidden: bool) -> Option<Entry> needs { std.sys.Fs } {
     let st = match try std.sys.Fs.lstat(full) {
         Result.Ok(s) => s,
-        Result.Err(e) => {
-            if e.kind is .NotFound { return .None }
-            fail e
-        },
+        Result.Err(_) => return .None,
     };
-    let hidden: bool = os_hidden || name.starts_with(".");
     let kind: Kind = Kind.File;
     let size: u64 = st.len;
     if st.kind is std.sys.FileKind.Dir { kind = Kind.Dir; size = 0 }
     if st.kind is std.sys.FileKind.Symlink {
-        match target_stat(full)? {
-            Option.Some(t) => {
-                if t.kind is std.sys.FileKind.Dir { kind = Kind.LinkDir; size = 0 } else { kind = Kind.LinkFile; size = t.len }
-            },
-            Option.None => { kind = Kind.LinkBroken },
-        }
+        let linked = listing_link_kind(full);
+        kind = linked.0;
+        size = linked.1;
     }
     if st.kind is std.sys.FileKind.Other { kind = Kind.Other }
     .Some(Entry {
@@ -113,39 +160,57 @@ fn stat_entry(full: str, move name: str, os_hidden: bool) -> Option<Entry> needs
     })
 }
 
-/// Metadata of what a link points to, or `.None` when the target is missing. `Fs.stat` does not follow links.
-fn target_stat(full: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
-    match try std.sys.Fs.open(full, std.sys.OpenHow.ReadNonBlock) {
-        Result.Ok(fd) => {
-            defer std.sys.Fs.close_quiet(move fd);
-            .Some(std.sys.Fs.stat_fd(fd)?)
-        },
-        Result.Err(e) => {
-            if e.kind is .NotFound { return .None }
-            fail e
-        },
-    }
+/// Classifies a link without opening its target: resolve the path, then lstat the result.
+/// A broken link or a symlink loop is `.LinkBroken`; anything else is `.LinkDir` or `.LinkFile`.
+fn listing_link_kind(full: str) -> (Kind, u64) needs { std.sys.Fs } {
+    let target: str = match try std.sys.Fs.resolve(full) {
+        Result.Ok(p) => p,
+        Result.Err(_) => return (.LinkBroken, 0),
+    };
+    let st = match try std.sys.Fs.lstat(target.clone()) {
+        Result.Ok(s) => s,
+        Result.Err(_) => return (.LinkBroken, 0),
+    };
+    if st.kind is std.sys.FileKind.Dir { (.LinkDir, 0) } else { (.LinkFile, st.len) }
 }
 
 /// Sort key: the group, then the chosen field, then the natural-order name, then the raw name.
-/// The raw name last makes the order total. Sizes and times are padded so text order matches number order.
-fn sort_key(e: Entry, o: ListOptions) -> str {
+/// The raw name last makes the order total. Sizes and times sort largest or newest first; names ascend.
+/// Text order matches number order because values are padded to 20 digits.
+fn sort_key(e: Entry, o: ListOptions, atimes: Map<str, i64>) -> str {
     let key: str = "";
     if o.dirs_first { key.push(if e.is_dir() { "0" } else { "1" }) }
     match o.sort {
-        SortKey.Size => push_padded(mut key, e.size),
-        SortKey.Mtime => push_padded(mut key, nonneg(e.mtime_ns)),
-        SortKey.Ctime => push_padded(mut key, nonneg(e.ctime_ns)),
+        SortKey.Size => push_desc(mut key, e.size),
+        SortKey.Mtime => push_desc(mut key, nonneg(e.mtime_ns)),
+        SortKey.Ctime => push_desc(mut key, nonneg(e.ctime_ns)),
+        SortKey.Atime => {
+            let at: i64 = atimes.lookup(e.name.clone()) ?? 0;
+            push_desc(mut key, nonneg(at))
+        },
+        SortKey.Random => push_padded(mut key, listing_hash(e.name)),
         SortKey.Type => push_padded(mut key, kind_rank(e.kind)),
-        SortKey.Extension => key.push(extension(e.name, o.ignore_case)),
+        SortKey.Extension => key.push(listing_ext(e.name, o.ignore_case)),
         SortKey.Basename => key.push(if o.ignore_case { std.text.ascii_lower_str(e.name) } else { e.name }),
-        _ => {},
+        SortKey.Natural => {},
     }
     std.text.push_byte(mut key, 1);
     key.push(natural_key(e.name, o.ignore_case));
     std.text.push_byte(mut key, 1);
     key.push(e.name);
     key
+}
+
+/// FNV-1a 64 of the name, so `Random` is the same order on every reload.
+@overflow(wrap)
+fn listing_hash(name: str) -> u64 {
+    let h: u64 = 14695981039346656037;
+    let i: u64 = 0;
+    while i < name.len() {
+        h = (h ^ name.byte(i).to_u64()) * 1099511628211;
+        i += 1;
+    }
+    h
 }
 
 /// Digit runs become 20-digit fields, so `2` sorts before `10`. shortcut: longer runs than 20 digits sort by their first 20 digits, which is rare in file names.
@@ -172,7 +237,7 @@ fn natural_key(name: str, ignore_case: bool) -> str {
 
 fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
 
-fn extension(name: str, ignore_case: bool) -> str {
+fn listing_ext(name: str, ignore_case: bool) -> str {
     let dot: Option<u64> = .None;
     let i: u64 = 1;
     while i < name.len() {
@@ -205,4 +270,63 @@ fn push_padded(mut out: str, n: u64) {
     let k: u64 = digits.len();
     while k < 20 { out.push("0"); k += 1 }
     out.push(digits)
+}
+
+/// Appends `n` padded so the largest value sorts first.
+fn push_desc(mut out: str, n: u64) {
+    push_padded(mut out, std.u64.MAX - n)
+}
+
+/// Access times (seconds) of `paths`, `-1` for a path that is gone.
+/// Read with `stat --printf '%X\n' --` in batches of 500. A short batch means a file vanished,
+/// so that batch is re-read one path at a time; values never slide onto a neighbour's name.
+fn listing_read_atimes(paths: Vec<str>) -> Vec<i64> needs { std.sys.Process } fails { std.sys.IoError } {
+    let out: Vec<i64> = Vec.new();
+    let i: u64 = 0;
+    while i < paths.len() {
+        let end: u64 = std.num.min(i + 500, paths.len());
+        let vals = listing_stat_batch(paths, i, end)?;
+        if vals.len() == end - i {
+            for v in move vals { out.push(v) }
+        } else {
+            for j in i..end { out.push(listing_stat_one(paths[j].clone())?) }
+        }
+        i = end;
+    }
+    out
+}
+
+/// One batch of `stat`, parsed in order. A missing path shortens the result.
+fn listing_stat_batch(paths: Vec<str>, from: u64, to: u64) -> Vec<i64> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("stat")
+    std.sys.arg(mut cmd, "--printf")
+    std.sys.arg(mut cmd, "%X\n")
+    std.sys.arg(mut cmd, "--")
+    for j in from..to { std.sys.arg(mut cmd, paths[j].clone()) }
+    let run = std.sys.Process.run_status(cmd)?;
+    let vals: Vec<i64> = Vec.new();
+    for line in run.stdout.lines() {
+        let v: i64 = try { std.num.parse_i64(line.clone())? } catch {
+            std.Malformed { .. } => -1,
+            std.Overflow { .. } => -1,
+        };
+        vals.push(v)
+    }
+    vals
+}
+
+/// `stat` of one path: `-1` when it is gone or unreadable.
+fn listing_stat_one(path: str) -> i64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("stat")
+    std.sys.arg(mut cmd, "--printf")
+    std.sys.arg(mut cmd, "%X\n")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, path)
+    let run = std.sys.Process.run_status(cmd)?;
+    let lines = run.stdout.lines();
+    if lines.len() == 0 { return -1 }
+    try { std.num.parse_i64(lines[0].clone())? } catch {
+        std.Malformed { .. } => -1,
+        std.Overflow { .. } => -1,
+    }
 }

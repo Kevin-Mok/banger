@@ -1,0 +1,164 @@
+/// Renaming many files at once: one name a line, edited outside the app.
+namespace bangercore
+
+/// What the app may run, or why it must not run anything.
+@derive(Eq, Show)
+pub struct RenamePlan { ops: Vec<Op>, problems: Vec<str> }
+
+/// One name a line, so an editor can change them. A source name holding a line break
+/// cannot be written that way, and `plan_renames` reports it instead of splitting the name.
+pub fn rename_list(paths: Vec<str>) -> str {
+    let out: str = ""
+    for p in paths {
+        out.push(bulk_base(p))
+        out.push("\n")
+    }
+    out
+}
+
+/// Plans the renames for an edited name list. Any problem leaves `ops` empty, so the app has
+/// nothing to run: a half-renamed selection is worse than none.
+pub fn plan_renames(paths: Vec<str>, edited: str) -> RenamePlan {
+    let lines = edited.lines()
+    let problems: Vec<str> = Vec.new()
+    for i in 0..paths.len() {
+        if bulk_has_line_break(bulk_base(paths[i].clone())) {
+            problems.push("line ${i + 1}: the current name contains a line break")
+        }
+    }
+    if !problems.is_empty() { return RenamePlan { ops: [], problems: problems } }
+    if lines.len() != paths.len() {
+        problems.push("${lines.len()} names edited, but ${paths.len()} files selected")
+        return RenamePlan { ops: [], problems: problems.clone() }
+    }
+    bulk_plan_names(paths, lines)
+}
+
+/// Checks each name, then orders the moves so no target is still occupied.
+priv fn bulk_plan_names(paths: Vec<str>, lines: Vec<str>) -> RenamePlan {
+    let problems: Vec<str> = Vec.new()
+    let ops: Vec<Op> = Vec.new()
+    // One entry per changed line. `rows` keeps the 1-based line for the messages.
+    let froms: Vec<str> = Vec.new()
+    let tos: Vec<str> = Vec.new()
+    let rows: Vec<u64> = Vec.new()
+    let targets: Map<str, u64> = Map.new()
+    for i in 0..paths.len() {
+        let name = lines[i].clone()
+        if name.is_empty() {
+            problems.push("line ${i + 1}: empty name")
+            continue
+        }
+        if name == "." || name == ".." {
+            problems.push("line ${i + 1}: '$name' is not a file name")
+            continue
+        }
+        if name.contains("/") {
+            problems.push("line ${i + 1}: name contains '/': $name")
+            continue
+        }
+        if name == bulk_base(paths[i]) { continue }
+        let to = std.path.join(bulk_parent(paths[i]), name)
+        match targets.lookup(to.clone()) {
+            Option.Some { value: first } =>
+                problems.push("lines ${first + 1} and ${i + 1} both rename to '$name'"),
+            Option.None => {
+                targets.insert(to.clone(), i)
+                froms.push(paths[i].clone())
+                tos.push(to)
+                rows.push(i + 1)
+            }
+        }
+    }
+    // A name that a selected file keeps stays occupied however long the others take.
+    let moving = Set.new<str>()
+    for i in 0..froms.len() { let _ = moving.insert(froms[i].clone()) }
+    for i in 0..froms.len() {
+        for j in 0..paths.len() {
+            if tos[i] == paths[j] && !moving.contains(paths[j]) {
+                problems.push("line ${rows[i]}: '${bulk_base(tos[i])}' belongs to a file that keeps its name")
+            }
+        }
+    }
+    if !problems.is_empty() { return RenamePlan { ops: ops, problems: problems } }
+    bulk_order(mut ops, mut froms, tos, paths)
+    RenamePlan { ops: ops, problems: problems }
+}
+
+/// Emits the moves in an order that never names a file that has yet to move. A swap or a cycle
+/// parks one file on a short temporary name, so it moves again through the cycle.
+priv fn bulk_order(mut ops: Vec<Op>, mut froms: Vec<str>, tos: Vec<str>, paths: Vec<str>) {
+    let held = Set.new<str>()
+    for i in 0..froms.len() { let _ = held.insert(froms[i].clone()) }
+    let used = Set.new<str>()
+    for i in 0..paths.len() { let _ = used.insert(paths[i].clone()) }
+    for i in 0..tos.len() { let _ = used.insert(tos[i].clone()) }
+    let done: Vec<bool> = Vec.new()
+    for i in 0..froms.len() { done.push(false) }
+    let remaining: u64 = froms.len()
+    let temp_n: u64 = 1
+    while remaining > 0 {
+        let step: Option<u64> = .None
+        for i in 0..froms.len() {
+            if !done[i] && !held.contains(tos[i].clone()) {
+                step = .Some(i)
+                break
+            }
+        }
+        match step {
+            Option.Some { value: i } => {
+                ops.push(Op.Rename { from: froms[i].clone(), to: tos[i].clone() })
+                done[i] = true
+                let _ = held.remove(froms[i].clone())
+                remaining -= 1
+            }
+            Option.None => {
+                let i = bulk_first_pending(done, froms.len())
+                let temp = bulk_temp(bulk_parent(froms[i].clone()), used, temp_n)
+                ops.push(Op.Rename { from: froms[i].clone(), to: temp.clone() })
+                let _ = held.remove(froms[i].clone())
+                let _ = held.insert(temp.clone())
+                froms[i] = temp
+                temp_n += 1
+            }
+        }
+    }
+}
+
+/// The first entry still waiting to move. Callers only reach it with one left.
+priv fn bulk_first_pending(done: Vec<bool>, n: u64) -> u64 {
+    for i in 0..n {
+        if !done[i] { return i }
+    }
+    0
+}
+
+/// A short hidden name in `dir` that neither a source nor a target uses.
+priv fn bulk_temp(dir: str, used: Set<str>, start: u64) -> str {
+    loop (n: u64 = start) {
+        let path = std.path.join(dir, ".banger-tmp-$n")
+        if !used.contains(path.clone()) { break path }
+        continue(n + 1)
+    }
+}
+
+/// The last path component.
+priv fn bulk_base(path: str) -> str {
+    let n: u64 = path.len()
+    let i: u64 = n
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == 47u8 { return path[i + 1..n].clone() }
+    }
+    path.clone()
+}
+
+/// The folder part, empty when there is none, so `join` never adds `./`.
+priv fn bulk_parent(path: str) -> str {
+    std.path.parent(path) ?? ""
+}
+
+/// A name that a one-name-a-line editor cannot show or edit.
+priv fn bulk_has_line_break(name: str) -> bool {
+    name.contains("\n") || name.contains("\r")
+}

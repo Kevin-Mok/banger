@@ -1,0 +1,223 @@
+namespace bangercore
+
+bundle bulk_disk = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks }
+
+// Pure tests need no folder. Tests that rename real files run in their own TempDir.
+
+priv fn bulk_test_put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+priv fn bulk_test_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn bulk_test_quiet(_p: Progress) {}
+
+/// Sorted names in `dir`, so a leftover temporary file shows up.
+priv fn bulk_test_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = Vec.new()
+    for e in std.sys.Fs.list(dir)? { out.push(e.name.clone()) }
+    out.sort()
+    out
+}
+
+priv fn bulk_test_from(op: Op) -> str {
+    match op {
+        Op.Rename { from, .. } => from.clone(),
+        _ => "",
+    }
+}
+
+priv fn bulk_test_to(op: Op) -> str {
+    match op {
+        Op.Rename { to, .. } => to.clone(),
+        _ => "",
+    }
+}
+
+test "a list is one name a line, even when the files sit in different folders" {
+    let text = rename_list(["/p/a.txt", "/q/with space", "/p/b"])
+    assert text == "a.txt\nwith space\nb\n"
+}
+
+test "an empty selection lists no name at all" {
+    assert rename_list([]) == ""
+}
+
+test "an unchanged list plans nothing and reports nothing" {
+    let plan = plan_renames(["/w/a", "/w/b"], "a\nb\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 0
+}
+
+test "an edited line keeps the file in its own folder" {
+    let plan = plan_renames(["/p/a"], "b\n")
+    assert plan.ops.len() == 1
+    assert plan.problems.len() == 0
+    assert bulk_test_from(plan.ops[0]) == "/p/a"
+    assert bulk_test_to(plan.ops[0]) == "/p/b"
+}
+
+test "two folders each get their own new name" {
+    let plan = plan_renames(["/p/a", "/q/b"], "x\ny\n")
+    assert plan.ops.len() == 2
+    assert bulk_test_to(plan.ops[0]) == "/p/x"
+    assert bulk_test_to(plan.ops[1]) == "/q/y"
+}
+
+test "a chain moves the file at the end of it first" {
+    let plan = plan_renames(["/w/a", "/w/b"], "b\nc\n")
+    assert plan.ops.len() == 2
+    // b takes the free name c first, so a never lands on a file that has yet to move.
+    assert bulk_test_from(plan.ops[0]) == "/w/b"
+    assert bulk_test_to(plan.ops[0]) == "/w/c"
+    assert bulk_test_from(plan.ops[1]) == "/w/a"
+    assert bulk_test_to(plan.ops[1]) == "/w/b"
+}
+
+test "a swap goes through one short temporary name" {
+    let plan = plan_renames(["/w/a", "/w/b"], "b\na\n")
+    assert plan.ops.len() == 3
+    assert plan.problems.len() == 0
+    let temp = bulk_test_to(plan.ops[0])
+    assert bulk_test_from(plan.ops[0]) == "/w/a"
+    assert temp.starts_with("/w/")
+    assert temp.contains(".banger-tmp-")
+    assert bulk_test_from(plan.ops[1]) == "/w/b"
+    assert bulk_test_to(plan.ops[1]) == "/w/a"
+    assert bulk_test_from(plan.ops[2]) == temp
+    assert bulk_test_to(plan.ops[2]) == "/w/b"
+}
+
+test "a cycle of three takes one temporary name and four moves" {
+    let plan = plan_renames(["/w/a", "/w/b", "/w/c"], "b\nc\na\n")
+    assert plan.ops.len() == 4
+    assert plan.problems.len() == 0
+    let temp = bulk_test_to(plan.ops[0])
+    assert temp.contains(".banger-tmp-")
+    assert bulk_test_to(plan.ops[3]) == "/w/b"
+    assert bulk_test_from(plan.ops[3]) == temp
+}
+
+test "an edited count that differs from the selection is a problem" {
+    let plan = plan_renames(["/w/a", "/w/b", "/w/c"], "x\ny\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("2 names edited")
+    assert plan.problems[0].contains("3 files selected")
+}
+
+test "an empty name is a problem" {
+    let plan = plan_renames(["/w/a", "/w/b"], "x\n\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("line 2: empty name")
+}
+
+test "two lines for one name is a problem" {
+    let plan = plan_renames(["/w/a", "/w/b"], "x\nx\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("lines 1 and 2 both rename to 'x'")
+}
+
+test "a slash in a new name is a problem" {
+    let plan = plan_renames(["/w/a"], "sub/b\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("name contains '/'")
+}
+
+test "a name that the folder itself uses is a problem" {
+    let plan = plan_renames(["/w/a", "/w/b"], ".\n..\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 2
+    assert plan.problems[0].contains("line 1")
+    assert plan.problems[1].contains("line 2")
+}
+
+test "a target held by a selected file that keeps its name is a problem" {
+    let plan = plan_renames(["/w/a", "/w/b"], "b\nb\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("line 1")
+    assert plan.problems[0].contains("keeps its name")
+}
+
+test "a source name with a newline cannot be listed or planned" {
+    let plan = plan_renames(["/w/a\nb"], "a\nb\n")
+    assert plan.ops.len() == 0
+    assert plan.problems.len() == 1
+    assert plan.problems[0].contains("line 1")
+    assert plan.problems[0].contains("line break")
+}
+
+test "spaces, quotes, a leading minus, percent and escape codes reach the plan unchanged" {
+    let hostile = " -a b'c \"d\" %s \x1b[31mred"
+    let plan = plan_renames(["/w/old"], "$hostile\n")
+    assert plan.problems.len() == 0
+    assert plan.ops.len() == 1
+    assert bulk_test_from(plan.ops[0]) == "/w/old"
+    assert bulk_test_to(plan.ops[0]) == "/w/ -a b'c \"d\" %s \x1b[31mred"
+}
+
+test "the plan renames a hostile name in a TempDir" {
+    provide { bulk_disk } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_bulk_hostile")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        let hostile = " -a b'c \"d\" %s \x1b[31mred"
+        bulk_test_put("$root/a name.txt", "body")?
+        let plan = plan_renames(["$root/a name.txt"], "$hostile\n")
+        assert plan.problems.len() == 0
+        let tok = src.token()
+        let made: Vec<str> = Vec.new()
+        for op in plan.ops {
+            let made_one = run_op(op, tok, bulk_test_quiet)?
+            for i in 0..made_one.len() { made.push(made_one[i].clone()) }
+        }
+        assert made == [std.path.join(root.clone(), hostile.clone())]
+        assert bulk_test_text(std.path.join(root.clone(), hostile.clone()))? == "body"
+        assert bulk_test_names(root.clone())? == [hostile.clone()]
+    }
+}
+
+test "a swap in a TempDir swaps the contents and leaves no temporary file" {
+    provide { bulk_disk } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_bulk_swap")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        bulk_test_put("$root/a", "A")?
+        bulk_test_put("$root/b", "B")?
+        let plan = plan_renames(["$root/a", "$root/b"], "b\na\n")
+        assert plan.ops.len() == 3
+        let tok = src.token()
+        for op in plan.ops { let _ = run_op(op, tok, bulk_test_quiet)? }
+        assert bulk_test_text("$root/a")? == "B"
+        assert bulk_test_text("$root/b")? == "A"
+        assert bulk_test_names(root.clone())? == ["a", "b"]
+    }
+}
+
+test "a chain in a TempDir keeps every file, in its new name" {
+    provide { bulk_disk } {
+        let src = std.tasks.CancelSource.new()
+        defer std.tasks.CancelSource.close(move src)
+        let td = std.r#test.TempDir.with_prefix("rb_bulk_chain")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let root = std.r#test.TempDir.path(td)
+        bulk_test_put("$root/a", "A")?
+        bulk_test_put("$root/b", "B")?
+        let plan = plan_renames(["$root/a", "$root/b"], "b\nc\n")
+        let tok = src.token()
+        for op in plan.ops { let _ = run_op(op, tok, bulk_test_quiet)? }
+        assert bulk_test_text("$root/b")? == "A"
+        assert bulk_test_text("$root/c")? == "B"
+        assert bulk_test_names(root.clone())? == ["b", "c"]
+    }
+}

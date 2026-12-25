@@ -36,7 +36,7 @@ fn small_png() -> Vec<u8> {
     hex("89504e470d0a1a0a0000000d49484452000000280000001e08000000007bb603010000001849444154789c63682012308c2a1c5538aa7054e160560800c13d581ff6dc9e710000000049454e44ae426082")
 }
 
-fn touch(path: str, secs: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+fn thumb_touch(path: str, secs: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let c = std.sys.command("touch")
     std.sys.arg(mut c, "-d")
     std.sys.arg(mut c, "@$secs")
@@ -115,7 +115,7 @@ test "a thumbnail older than its file is stale" {
         let src = t.join("a.png")?
         std.sys.Fs.write_atomic(src, small_png())?
         let _ = make_thumb(cache, src, 256)?
-        touch(src, "1000000000")?
+        thumb_touch(src, "1000000000")?
         assert thumb_ready(cache, src, 256) is .None
     }
 }
@@ -151,5 +151,313 @@ test "an empty file fails" {
         std.sys.Fs.write_atomic(src, hex(""))?
         let r = try make_thumb(t.join("cache")?, src, 256)
         assert r.is_err()
+    }
+}
+
+/// A PNG head with one tEXt chunk, `Thumb::MTime` set to `value`. The reader does not check the CRC.
+fn thumb_png_with_mtime(value: str) -> Vec<u8> {
+    let head = small_png()
+    let v = head.view_of()
+    let body = std.bytes.Bytes.new()
+    body.push_str("Thumb::MTime")
+    body.push_byte(0)
+    body.push_str(value)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(v[0..33])
+    out.push_u32_be(body.len().to_u32())
+    out.push_str("tEXt")
+    out.push_bytes(body.view_of())
+    out.push_u32_be(0)
+    std.bytes.Bytes.into_vec(out)
+}
+
+/// Creates the thumbnail folder under `cache` and writes `bytes` as the thumbnail of `src`.
+fn thumb_plant(cache: str, src: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = thumb_path(cache, src, 256)
+    std.sys.Fs.make_dir_all("${cache}/large")?
+    std.sys.Fs.write(path, bytes)?
+}
+
+/// Refuses every process, to show that a PNG thumbnail needs none.
+layer thumb_refuse: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.Denied, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        fail std.sys.io(std.sys.IoKind.NotFound, "")
+    }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+/// Makes `link` a symbolic link to `target`.
+fn thumb_link(target: str, link: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("ln")
+    std.sys.arg(mut c, "-s")
+    std.sys.arg(mut c, target)
+    std.sys.arg(mut c, link)
+    let _ = std.sys.Process.run(c)?
+}
+
+/// Says out loud which sample this test had to skip.
+fn thumb_note(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs a sample maker; false when the tool is missing or fails, so the test skips that sample.
+fn thumb_made(prog: str, args: [str]) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut c, a)
+    }
+    let ok = try { std.sys.Process.run(c)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    ok
+}
+
+/// A 12 x 8 pixel buffer in four solid quadrants (red, green, blue, yellow), so a 2 x 2
+/// downscale keeps the corner colors exactly.
+fn thumb_big() -> image.Image {
+    let px: Vec<u8> = Vec.new()
+    for y in 0..8 {
+        for x in 0..12 {
+            let c = thumb_big_color(x, y)
+            for k in 0..4 {
+                px.push(c[k])
+            }
+        }
+    }
+    image.Image { w: 12, h: 8, pixels: px }
+}
+
+fn thumb_big_color(x: u64, y: u64) -> [u8; 4] {
+    if y < 4 { if x < 6 { [255, 0, 0, 255] } else { [0, 255, 0, 255] } }
+    else if x < 6 { [0, 0, 255, 255] } else { [255, 255, 0, 255] }
+}
+
+/// A 3 x 2 pixel buffer: red top-left, green top-right, blue bottom-left, yellow bottom-right.
+fn thumb_corners() -> image.Image {
+    let px: Vec<u8> = Vec.new()
+    for y in 0..2 {
+        for x in 0..3 {
+            let c = thumb_color(x, y)
+            for k in 0..4 {
+                px.push(c[k])
+            }
+        }
+    }
+    image.Image { w: 3, h: 2, pixels: px }
+}
+
+fn thumb_color(x: u64, y: u64) -> [u8; 4] {
+    if x == 0 && y == 0 { [255, 0, 0, 255] }
+    else if x == 2 && y == 0 { [0, 255, 0, 255] }
+    else if x == 0 && y == 1 { [0, 0, 255, 255] }
+    else if x == 2 && y == 1 { [255, 255, 0, 255] }
+    else { [128, 128, 128, 255] }
+}
+
+/// The corner letters in the order top-left, top-right, bottom-left, bottom-right.
+fn thumb_letters(img: image.Image) -> str {
+    let tl = thumb_letter(img, 0, 0)
+    let tr = thumb_letter(img, img.w - 1, 0)
+    let bl = thumb_letter(img, 0, img.h - 1)
+    let br = thumb_letter(img, img.w - 1, img.h - 1)
+    "${tl}${tr}${bl}${br}"
+}
+
+fn thumb_letter(img: image.Image, x: u32, y: u32) -> str {
+    let at = ((y * img.w + x) * 4).to_u64()
+    let r = img.pixels[at]
+    let g = img.pixels[at + 1]
+    let b = img.pixels[at + 2]
+    if r == 255 && g == 0 && b == 0 { "R" }
+    else if r == 0 && g == 255 && b == 0 { "G" }
+    else if r == 0 && g == 0 && b == 255 { "B" }
+    else if r == 255 && g == 255 { "Y" }
+    else { "?" }
+}
+
+test "a non-numeric Thumb::MTime is stale and never crashes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-mtime")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        for v in ["", "12.5", "-1", "abc", "99999999999999999999999"] {
+            thumb_plant(cache, src, thumb_png_with_mtime(v))?
+            assert thumb_ready(cache, src, 256) is .None
+        }
+    }
+}
+
+test "a truncated PNG chunk is not fresh and does not crash" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-chunk")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        thumb_plant(cache, src, thumb_png_with_mtime("123").slice(0, 45))?
+        assert thumb_ready(cache, src, 256) is .None
+    }
+}
+
+test "a tool argument that starts with a dash is made a path" {
+    provide { std.sys.Host } {
+        assert thumb_arg("-a.pdf") == "./-a.pdf"
+        assert thumb_arg("/x/-a.pdf") == "/x/-a.pdf"
+    }
+}
+
+test "a missing tool is a thumbnail error" {
+    provide { std.sys.Host } {
+        let r = try thumb_run("rb-no-such-tool", [])
+        assert r.is_err()
+    }
+}
+
+test "a tool still running after its budget is stopped" {
+    provide { std.sys.Host } {
+        let r = try thumb_run_within("sleep", ["20"], 200000000)
+        assert r.is_err()
+    }
+}
+
+test "all 8 EXIF orientations turn a 3 x 2 image the right way" {
+    provide { std.sys.Host } {
+        let want = ["RGBY", "GRYB", "YBGR", "BYRG", "RBGY", "BRYG", "YGBR", "GYRB"]
+        for o in 1u8..=8u8 {
+            let img = orient(thumb_corners(), o)
+            let (ew, eh) = if o >= 5u8 { (2u32, 3u32) } else { (3u32, 2u32) }
+            assert img.w == ew && img.h == eh
+            assert thumb_letters(img) == want[o.to_u64() - 1]
+        }
+    }
+}
+
+test "a PNG thumbnail starts no process" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-noproc")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        provide { thumb_refuse } {
+            let _ = make_thumb(cache, src, 256)?
+        }
+        assert thumb_ready(cache, src, 256) is .Some(_)
+    }
+}
+
+test "thumbnail folder is private and no temp file is left" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-private")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let src = t.join("a.png")?
+        std.sys.Fs.write_atomic(src, small_png())?
+        let _ = make_thumb(cache, src, 256)?
+        let st = std.sys.Fs.stat("${cache}/large")?
+        assert (st.mode & 511) == 448
+        let entries = std.sys.Fs.list("${cache}/large")?
+        assert entries.len() == 1
+    }
+}
+
+test "a symlink uses its target's modification time" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-link")?
+        defer t.close() ?? ()
+        let cache = t.join("cache")?
+        let real = t.join("real.png")?
+        std.sys.Fs.write_atomic(real, small_png())?
+        let link = t.join("link.png")?
+        thumb_link(real, link)?
+        thumb_touch(real, "1000000000")?
+        let _ = make_thumb(cache, link, 256)?
+        assert thumb_ready(cache, link, 256) is .Some(_)
+        thumb_touch(real, "2000000000")?
+        assert thumb_ready(cache, link, 256) is .None
+    }
+}
+
+test "a PDF becomes a thumbnail from its first page" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-pdf")?
+        defer t.close() ?? ()
+        let png = t.join("s.png")?
+        std.sys.Fs.write_atomic(png, small_png())?
+        let pdf = t.join("s.pdf")?
+        if !thumb_made("convert", [png.clone(), pdf.clone()]) {
+            thumb_note("skip: PDF sample could not be made by its tool\n")
+            return
+        }
+        let out = make_thumb(t.join("cache")?, pdf, 256)?
+        let thumb = image.decode(std.sys.Fs.read(out)?, image.Caps.default())?
+        assert thumb.w > 0 && thumb.h > 0 && thumb.w <= 256 && thumb.h <= 256
+    }
+}
+
+test "a HEIC becomes a thumbnail" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-heic")?
+        defer t.close() ?? ()
+        let png = t.join("s.png")?
+        std.sys.Fs.write_atomic(png, small_png())?
+        let heic = t.join("s.heic")?
+        if !thumb_made("heif-enc", [png.clone(), "-o", heic.clone()]) {
+            thumb_note("skip: HEIC sample could not be made by its tool\n")
+            return
+        }
+        let out = make_thumb(t.join("cache")?, heic, 256)?
+        let thumb = image.decode(std.sys.Fs.read(out)?, image.Caps.default())?
+        assert thumb.w == 40 && thumb.h == 30
+    }
+}
+
+test "a video becomes a thumbnail from its middle" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-video")?
+        defer t.close() ?? ()
+        let mp4 = t.join("v.mp4")?
+        let made = thumb_made("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=64x48:rate=5", "-c:v", "mpeg4", "-y", mp4.clone()])
+        if !made {
+            thumb_note("skip: video sample could not be made by its tool\n")
+            return
+        }
+        let out = make_thumb(t.join("cache")?, mp4, 256)?
+        let thumb = image.decode(std.sys.Fs.read(out)?, image.Caps.default())?
+        assert thumb.w == 64 && thumb.h == 48
+    }
+}
+
+test "a broken HEIC fails instead of crashing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("thumb-heic-bad")?
+        defer t.close() ?? ()
+        let src = t.join("a.heic")?
+        std.sys.Fs.write_atomic(src, hex("0000001866747970686569630000000068656963"))?
+        let r = try make_thumb(t.join("cache")?, src, 256)
+        assert r.is_err()
+    }
+}
+
+test "a large image is shrunk before it is turned" {
+    provide { std.sys.Host } {
+        // The turned output is exactly the shrunk image turned, never the other order: a
+        // non-square source shrinks by its own longer side, then rotates into 4 x 6.
+        let want = orient(fit(thumb_big(), 6)?, 6u8)
+        let got = thumb_upright(thumb_big(), 6u8, 6)?
+        assert got.w == 4 && got.h == 6
+        assert got.w <= 6 && got.h <= 6
+        assert got.pixels == want.pixels
     }
 }

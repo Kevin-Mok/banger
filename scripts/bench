@@ -1,0 +1,874 @@
+#!/usr/bin/env bash
+# scripts/bench — measures the speed targets in plans/banger.md for the terminal app.
+#
+# Method
+#   * The real `banger` binary runs in a private tmux server
+#     (`tmux -L banger-bench-$$ -f /dev/null`) on a 160x45 pane, with HOME in a
+#     temp folder, TERM=xterm-256color and the kitty graphics variables removed.
+#     The default tmux server and the real HOME are never used.
+#   * Each run gets a fresh pane process by respawning the pane into a shell
+#     whose echo is off and whose prompt carries a per-run nonce, so the app's
+#     start is a plain typed shell command and the app is discarded by a kill,
+#     not by its own shutdown.
+#   * Keys and commands reach the pane through one long-lived tmux control-mode
+#     client, not one `tmux` process per key, so the harness adds a write syscall
+#     (printed as overhead) instead of a process spawn.
+#   * A painted screen is found by polling `tmux capture-pane` for the text the
+#     plan's target names (one tmux call per poll, printed as overhead; a value
+#     can be one poll late). "Frame written" for a key press is found instead
+#     from the pane's output stream through `pipe-pane` into a FIFO: the first
+#     byte of the next frame. That path is measured but never searched for text,
+#     because tmux can drop part of a pipe mid-frame.
+#   * Every latency starts just before the control-mode write that sends the
+#     key, and that write is inside every number. Its cost is measured and
+#     printed as overhead next to the clock cost and a cat-echo pane relay floor.
+#   * Targets PASS when the printed median is within the plan's limit; the
+#     key-press row is judged on its 95th percentile, as the plan says. The
+#     worst run is reported but does not judge. A row that cannot be measured
+#     from outside prints SKIP with the reason, never PASS.
+#
+# Usage: scripts/bench [--json] [--keep] [--help]
+# Exit: 0 all PASS or SKIP, 1 any FAIL, 2 bad usage.
+set -uo pipefail
+export LC_ALL=C
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+usage() {
+  cat <<'EOF'
+usage: scripts/bench [--json] [--keep] [--help]
+
+Measures every speed target named in plans/banger.md for the terminal app:
+
+  banger start to first frame, 155-PNG screenshots folder        50 ms
+  /usr/bin (about 3.5k entries) listed and sorted by date        50 ms
+  generated 100,000-file folder, first screen                   300 ms
+  key press to frame written, 95th percentile                     8 ms
+  preloaded image swap, key press to bytes written               10 ms
+  code preview, 120 lines                                        30 ms
+  banger-gui start to first frame                               300 ms
+
+Prints the median and the worst of at least 10 runs per target (20 key
+presses), the method, the measuring overhead, and PASS, FAIL or SKIP.
+Failures still print their measured numbers. Targets that cannot be observed
+from outside print SKIP with the reason.
+
+The app is built with `scripts/vendor` and
+`blood build banger.main --release`. Fixtures come from
+`scripts/make-fixtures DIR --large`. The whole run takes about a minute.
+
+  --json   print one JSON object on stdout (human summary stays off stdout)
+  --keep   keep the temp workspace (home, binary, captures) on purpose
+  --help   show this text
+
+Env:
+  BANGER_BENCH_TMPDIR      where the temp workspace is made (default: $TMPDIR,
+                           or /tmp/opencode when it exists, else /tmp)
+  BANGER_BENCH_FIXTURES    reuse this fixture folder instead of generating one
+
+Never touches the default tmux server or the real HOME.
+EOF
+}
+
+JSON=0
+KEEP=0
+while (( $# > 0 )); do
+  case $1 in
+    --json) JSON=1 ;;
+    --keep) KEEP=1 ;;
+    --help | -h) usage; exit 0 ;;
+    *)
+      printf 'bench: unknown argument: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+# ---------------------------------------------------------------- workspace
+
+base=${BANGER_BENCH_TMPDIR:-${TMPDIR:-/tmp}}
+if [[ -z ${BANGER_BENCH_TMPDIR:-} && -z ${TMPDIR:-} && -d /tmp/opencode ]]; then
+  base=/tmp/opencode
+fi
+tmp=$(mktemp -d -- "$base/banger-bench.XXXXXX") || {
+  printf 'bench: cannot make a temp folder under %s\n' "$base" >&2
+  exit 1
+}
+home=$tmp/home
+fixtures=${BANGER_BENCH_FIXTURES:-$tmp/fixtures}
+pane_fifo=$tmp/pane.fifo
+ctl_fifo=$tmp/ctl.fifo
+pane_file=$tmp/pane.txt
+mkdir -p -- "$home/.config/ranger"
+printf 'map j down\nmap k up\nmap q quit\nmap : console\n' \
+  >"$home/.config/ranger/rc.conf"
+bin=$tmp/banger
+
+COLS=160
+ROWS=45
+sock="banger-bench-$$"
+CTL_PID=0
+CTL_OPEN=0
+PANE_OPEN=0
+RUN_SEQ=0
+PANE_TEXT=''
+
+shquote() {
+  local s=$1
+  s=${s//\'/\'\\\'\'}
+  printf "'%s'" "$s"
+}
+
+tmux_quote() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s"
+}
+
+now_us() {
+  if [[ -n ${EPOCHREALTIME:-} ]]; then
+    local t=${EPOCHREALTIME/./}
+    REPLY=$t
+  else
+    local t
+    t=$(date +%s%N)
+    t=${t:0:${#t}-3}
+    REPLY=$t
+  fi
+}
+
+ms2() { # microseconds to "1.23"
+  local us=$1
+  printf '%d.%02d' $(( us / 1000 )) $(( (us % 1000) / 10 ))
+}
+
+ms3() { # microseconds to "1.234"
+  local us=$1
+  printf '%d.%03d' $(( us / 1000 )) $(( us % 1000 ))
+}
+
+session_down() {
+  if (( CTL_OPEN )); then
+    exec 7>&-
+    CTL_OPEN=0
+  fi
+  if (( PANE_OPEN )); then
+    exec 8<&-
+    PANE_OPEN=0
+  fi
+  tmux -L "$sock" kill-server 2>/dev/null
+  rm -f -- "${TMUX_TMPDIR:-${TMPDIR:-/tmp}}/tmux-$(id -u)/$sock" 2>/dev/null
+  if (( CTL_PID > 0 )); then
+    kill "$CTL_PID" 2>/dev/null
+    CTL_PID=0
+  fi
+  return 0
+}
+
+ctl_cmd() {
+  if (( CTL_PID > 0 )) && ! kill -0 "$CTL_PID" 2>/dev/null; then
+    session_up >/dev/null 2>&1 || true
+  fi
+  printf '%s\n' "$1" >&7
+}
+
+session_up() {
+  session_down
+  rm -f -- "$pane_fifo" "$ctl_fifo"
+  if ! mkfifo -- "$pane_fifo" "$ctl_fifo"; then
+    printf 'bench: cannot create the FIFOs\n' >&2
+    return 1
+  fi
+  if ! tmux -L "$sock" -f /dev/null new-session -d -s bench \
+    -x "$COLS" -y "$ROWS" 'sleep 3600'; then
+    printf 'bench: cannot start a private tmux server\n' >&2
+    return 1
+  fi
+  tmux -L "$sock" set-option -g remain-on-exit on 2>/dev/null
+  if ! tmux -L "$sock" pipe-pane -t bench -O "cat >> $(shquote "$pane_fifo")"; then
+    printf 'bench: cannot read pane bytes\n' >&2
+    return 1
+  fi
+  tmux -L "$sock" -C attach-session -t bench \
+    <"$ctl_fifo" >/dev/null 2>"$tmp/ctl.log" 7>&- 8<&- &
+  CTL_PID=$!
+  exec 7>"$ctl_fifo"
+  CTL_OPEN=1
+  exec 8<"$pane_fifo"
+  PANE_OPEN=1
+  return 0
+}
+
+# shellcheck disable=SC2329 # called by the EXIT trap below
+cleanup() {
+  # Subshells inherit the EXIT trap. Only the main shell may tear down the
+  # workspace; otherwise a command substitution deletes it mid-run.
+  [[ $BASHPID -eq $$ ]] || return 0
+  session_down
+  if (( KEEP )); then
+    printf 'bench: kept %s\n' "$tmp" >&2
+  else
+    rm -rf -- "$tmp"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ------------------------------------------------------- pane text and bytes
+
+cap() {
+  if ! tmux -L "$sock" capture-pane -p -t bench >"$pane_file" 2>/dev/null; then
+    PANE_TEXT=''
+    return 1
+  fi
+  PANE_TEXT=$(<"$pane_file")
+  return 0
+}
+
+wait_text() { # marker timeout_us since_us; sets WAIT_US
+  local marker=$1
+  local timeout=$2
+  local since=$3
+  local deadline
+  WAIT_US=''
+  deadline=$(( since + timeout ))
+  while :; do
+    if cap; then
+      case $PANE_TEXT in
+        *"$marker"*)
+          now_us
+          WAIT_US=$(( REPLY - since ))
+          return 0
+          ;;
+      esac
+    fi
+    now_us
+    (( REPLY < deadline )) || return 1
+  done
+}
+
+CHUNK=''
+
+drain() { # read pane bytes until the stream is quiet; $1 = quiet seconds
+  local quiet=${1:-0.06}
+  (( PANE_OPEN )) || return 0
+  while :; do
+    CHUNK=''
+    IFS= read -r -t "$quiet" -n 4096 -u 8 CHUNK
+    [[ -n $CHUNK ]] || return 0
+  done
+}
+
+read_first_byte() { # timeout_us since_us; sets FIRST_BYTE_US
+  local timeout=$1
+  local since=$2
+  local deadline
+  FIRST_BYTE_US=''
+  deadline=$(( since + timeout ))
+  while :; do
+    CHUNK=''
+    IFS= read -r -t 0.003 -n 64 -u 8 CHUNK
+    if [[ -n $CHUNK ]]; then
+      now_us
+      FIRST_BYTE_US=$(( REPLY - since ))
+      return 0
+    fi
+    now_us
+    (( REPLY < deadline )) || return 1
+  done
+}
+
+# ------------------------------------------------------------- result store
+
+r_name=()
+r_target=()
+r_limit=()
+r_runs=()
+r_miss=()
+r_med=()
+r_worst=()
+r_p95=()
+r_status=()
+r_method=()
+r_note=()
+r_values=()
+
+MED_US=''
+WORST_US=''
+P95_US=''
+MISSES=0
+LAUNCH_T0=''
+
+stats_from() { # values in microseconds
+  MED_US=''
+  WORST_US=''
+  P95_US=''
+  local -a vals=("$@")
+  local count=${#vals[@]}
+  (( count > 0 )) || return 0
+  local -a sorted=()
+  mapfile -t sorted < <(printf '%s\n' "${vals[@]}" | sort -n)
+  local mid=$(( count / 2 ))
+  if (( count % 2 )); then
+    MED_US=${sorted[$mid]}
+  else
+    MED_US=$(( (sorted[mid - 1] + sorted[mid]) / 2 ))
+  fi
+  WORST_US=${sorted[$(( count - 1 ))]}
+  P95_US=${sorted[$(( (count * 95 + 99) / 100 - 1 ))]}
+}
+
+values_json() { # space-separated microseconds to [1.23, 4.56]
+  if [[ -z $1 ]]; then
+    printf '[]'
+    return 0
+  fi
+  local -a nums=()
+  read -r -a nums <<<"$1"
+  local out=''
+  local v
+  for v in "${nums[@]}"; do
+    out+=${out:+,}
+    out+="$(ms2 "$v")"
+  done
+  printf '[%s]' "$out"
+}
+
+values_text() { # space-separated microseconds to "1.23 4.56"
+  if [[ -z $1 ]]; then
+    printf 'none'
+    return 0
+  fi
+  local -a nums=()
+  read -r -a nums <<<"$1"
+  local out=''
+  local v
+  for v in "${nums[@]}"; do
+    out+=${out:+ }
+    out+="$(ms2 "$v")"
+  done
+  printf '%s' "$out"
+}
+
+add_measured() { # name target limit_ms runs method note criterion values_us
+  local name=$1
+  local target=$2
+  local limit=$3
+  local runs=$4
+  local method=$5
+  local note=$6
+  local criterion=$7
+  local values_us=${8:-}
+  local judged=$MED_US
+  [[ $criterion == p95 ]] && judged=$P95_US
+  local status=PASS
+  if (( MISSES > 0 )) || [[ -z $judged ]]; then
+    status=FAIL
+  elif (( judged > limit * 1000 )); then
+    status=FAIL
+  fi
+  r_name+=("$name")
+  r_target+=("$target")
+  r_limit+=("$limit")
+  r_runs+=("$runs")
+  r_miss+=("$MISSES")
+  r_med+=("$MED_US")
+  r_worst+=("$WORST_US")
+  r_p95+=("$P95_US")
+  r_status+=("$status")
+  r_method+=("$method")
+  r_note+=("$note")
+  r_values+=("$values_us")
+  MISSES=0
+}
+
+add_skip() { # name target reason
+  r_name+=("$1")
+  r_target+=("$2")
+  r_limit+=('')
+  r_runs+=(0)
+  r_miss+=(0)
+  r_med+=('')
+  r_worst+=('')
+  r_p95+=('')
+  r_status+=(SKIP)
+  r_method+=(skipped)
+  r_note+=("$3")
+  r_values+=('')
+}
+
+# ------------------------------------------------------------- run helpers
+
+fresh_shell() { # new echo-off shell with a per-run prompt nonce; app killed
+  local attempt since setup marker
+  for attempt in 1 2; do
+    RUN_SEQ=$(( RUN_SEQ + 1 ))
+    marker="RDY${RUN_SEQ}:"
+    setup="stty -echo; export PS1=$marker; export HOME=$(shquote "$home"); export TERM=xterm-256color; unset KITTY_WINDOW_ID KITTY_PID; exec bash --norc --noprofile"
+    now_us
+    since=$REPLY
+    ctl_cmd "respawn-pane -k -t bench $(tmux_quote "$setup")"
+    if wait_text "$marker" 5000000 "$since"; then
+      drain 0.03
+      return 0
+    fi
+    miss_dump "shell-$attempt"
+  done
+  printf 'bench: the private shell never came up\n' >&2
+  return 1
+}
+
+launch() { # pane command text; sets LAUNCH_T0
+  local t0
+  drain 0.02
+  now_us
+  t0=$REPLY
+  ctl_cmd "send-keys -t bench $(tmux_quote "$1") Enter"
+  LAUNCH_T0=$t0
+}
+
+miss_dump() { # tag
+  tmux -L "$sock" capture-pane -p -t bench >"$tmp/miss-$1.txt" 2>/dev/null
+}
+
+# ------------------------------------------------------------------- build
+
+printf 'bench: building banger ...\n' >&2
+build_start=${SECONDS}
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_CC="$ROOT/scripts/cc"
+if ! "$ROOT/scripts/vendor" >"$tmp/vendor.log" 2>&1; then
+  printf 'bench: scripts/vendor failed\n' >&2
+  tail -n 20 -- "$tmp/vendor.log" >&2
+  exit 1
+fi
+if ! blood build banger.main -o "$bin" --release >"$tmp/build.log" 2>&1; then
+  printf 'bench: blood build failed\n' >&2
+  tail -n 20 -- "$tmp/build.log" >&2
+  exit 1
+fi
+build_seconds=$(( SECONDS - build_start ))
+printf 'bench: built in %ss\n' "$build_seconds" >&2
+
+screenshots=$fixtures/screenshots
+many_3459=$fixtures/many-3459
+many_100000=$fixtures/many-100000
+fixture_generation=0
+if [[ -d $screenshots && -d $many_3459 && -d $many_100000 ]]; then
+  printf 'bench: reusing fixtures in %s\n' "$fixtures" >&2
+else
+  printf 'bench: generating fixtures ...\n' >&2
+  fixture_start=${SECONDS}
+  if ! "$ROOT/scripts/make-fixtures" "$fixtures" --large >"$tmp/fixtures.log" 2>&1; then
+    printf 'bench: scripts/make-fixtures failed\n' >&2
+    tail -n 20 -- "$tmp/fixtures.log" >&2
+    exit 1
+  fi
+  fixture_generation=$(( SECONDS - fixture_start ))
+  printf 'bench: fixtures in %ss\n' "$fixture_generation" >&2
+fi
+for need in "$screenshots" "$many_3459" "$many_100000"; do
+  if [[ ! -d $need ]]; then
+    printf 'bench: fixtures are missing %s\n' "$need" >&2
+    exit 1
+  fi
+done
+
+printf 'bench: measuring ...\n' >&2
+measure_start=${SECONDS}
+if ! session_up; then
+  exit 1
+fi
+
+# ---------------------------------------------------------------- overhead
+
+over_cap=()
+over_ctl=()
+for ((i = 0; i < 10; i++)); do
+  now_us
+  t_a=$REPLY
+  tmux -L "$sock" capture-pane -p -t bench >/dev/null 2>&1
+  now_us
+  over_cap+=("$(( REPLY - t_a ))")
+  now_us
+  t_a=$REPLY
+  ctl_cmd 'list-panes -t bench'
+  now_us
+  over_ctl+=("$(( REPLY - t_a ))")
+done
+stats_from "${over_cap[@]}"
+CAP_OVER_US=$MED_US
+stats_from "${over_ctl[@]}"
+CTL_OVER_US=$MED_US
+
+now_us
+clock_start=$REPLY
+for ((i = 0; i < 200; i++)); do now_us; done
+now_us
+CLOCK_US=$(( (REPLY - clock_start) / 200 ))
+
+RUNS=10
+KEY_RUNS=20
+TMO=5000000
+
+# 1. start to first frame, 155-PNG screenshots folder -----------------------
+
+vals=()
+MISSES=0
+for ((i = 0; i < RUNS; i++)); do
+  ok=0
+  if fresh_shell; then
+    launch "$bin $screenshots"
+    if wait_text 'screenshot-002.png' "$TMO" "$LAUNCH_T0"; then
+      vals+=("$WAIT_US")
+      ok=1
+    else
+      miss_dump start
+    fi
+  fi
+  (( ok )) || (( MISSES += 1 ))
+done
+stats_from "${vals[@]}"
+add_measured start_first_frame \
+  'banger start to first frame, 155-PNG screenshots folder' 50 "$RUNS" \
+  'fresh echo-off shell per run, then time from before the typed launch until the pane shows the first listing row (screenshot-002.png), polled with capture-pane' \
+  'the drawn listing row is the first screen; in tmux a PNG preview is a text message; a value can be up to one capture-pane call late (overhead above)' \
+  median "${vals[*]}"
+
+# 2. /usr/bin listed and sorted by date ------------------------------------
+
+usrbin=/usr/bin
+natural=()
+newest=()
+SORT_MARKER=''
+COUNT_MARKER=''
+if [[ -d $usrbin ]]; then
+  mapfile -t natural < <(find "$usrbin" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | LC_ALL=C sort | head -n 45)
+  mapfile -t newest < <(find "$usrbin" -mindepth 1 -maxdepth 1 -printf '%T@ %f\n' 2>/dev/null | sort -nr | head -n 12 | cut -d' ' -f2-)
+  for name in "${newest[@]}"; do
+    [[ -f $usrbin/$name && ! -L $usrbin/$name ]] || continue
+    [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    seen=0
+    for other in "${natural[@]}"; do
+      [[ $other == "$name" ]] && { seen=1; break; }
+    done
+    (( seen )) && continue
+    SORT_MARKER=$name
+    break
+  done
+  COUNT_MARKER="1/$(find "$usrbin" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | wc -l)"
+fi
+
+if [[ -z $SORT_MARKER ]]; then
+  add_skip usrbin_list_sort \
+    '/usr/bin (about 3.5k entries) listed and sorted by date' \
+    'could not find a name that changes position between natural and date order, so the sorted frame cannot be told apart from the natural one'
+else
+  vals=()
+  MISSES=0
+  for ((i = 0; i < RUNS; i++)); do
+    ok=0
+    if fresh_shell; then
+      launch "$bin $usrbin"
+      if wait_text "$COUNT_MARKER" "$TMO" "$LAUNCH_T0"; then
+        ctl_cmd "send-keys -t bench $(tmux_quote ':')"
+        sleep 0.05
+        ctl_cmd "send-keys -t bench $(tmux_quote 'set sort mtime')"
+        sleep 0.05
+        drain 0.03
+        now_us
+        sort_t0=$REPLY
+        ctl_cmd 'send-keys -t bench Enter'
+        if wait_text "$SORT_MARKER" "$TMO" "$sort_t0"; then
+          vals+=("$WAIT_US")
+          ok=1
+        else
+          miss_dump sort
+        fi
+      else
+        miss_dump usrbin-count
+      fi
+    fi
+    (( ok )) || (( MISSES += 1 ))
+  done
+  stats_from "${vals[@]}"
+  add_measured usrbin_list_sort \
+    '/usr/bin (about 3.5k entries) listed and sorted by date' 50 "$RUNS" \
+    'launch in /usr/bin, wait for the full listing, then run "set sort mtime" in the console and time Enter until the pane shows a name that is invisible in natural order' \
+    "entry count marker '${COUNT_MARKER}', sorted marker '${SORT_MARKER}'; sorting by date needs the console because --cmd does not reach the browser options yet" \
+    median "${vals[*]}"
+fi
+
+# 3. generated 100,000-file folder, first screen ----------------------------
+
+vals=()
+MISSES=0
+count_only_us=''
+for ((i = 0; i < RUNS; i++)); do
+  ok=0
+  if fresh_shell; then
+    launch "$bin $many_100000"
+    if wait_text 'file-000002' 15000000 "$LAUNCH_T0"; then
+      vals+=("$WAIT_US")
+      ok=1
+      if (( i == 0 )) && wait_text '1/100000' 15000000 "$LAUNCH_T0"; then
+        count_only_us=$WAIT_US
+      fi
+    else
+      miss_dump 100k
+    fi
+  fi
+  (( ok )) || (( MISSES += 1 ))
+done
+stats_from "${vals[@]}"
+note_100k='the first painted screen is the first listing row; sizes and the item count arrive later'
+[[ -n $count_only_us ]] && note_100k="$note_100k; the full '100000 items' status took $(ms2 "$count_only_us") ms in the first run"
+add_measured folder_100k_first_screen \
+  'generated 100,000-file folder, first screen' 300 "$RUNS" \
+  'fresh echo-off shell per run, then time from before the typed launch until the pane shows the first listing row (file-000002)' \
+  "$note_100k" \
+  median "${vals[*]}"
+
+# 4. key press to frame written, 95th percentile ---------------------------
+
+vals=()
+MISSES=0
+ok=0
+if fresh_shell; then
+  launch "$bin $many_3459"
+  if wait_text "1/$(find "$many_3459" -mindepth 1 -maxdepth 1 | wc -l)" "$TMO" "$LAUNCH_T0"; then
+    sleep 0.2
+    drain
+    for ((i = 0; i < KEY_RUNS; i++)); do
+      if (( i % 2 )); then key=k; else key=j; fi
+      now_us
+      key_t0=$REPLY
+      ctl_cmd "send-keys -t bench $(tmux_quote "$key")"
+      if read_first_byte 2000000 "$key_t0"; then
+        vals+=("$FIRST_BYTE_US")
+      else
+        (( MISSES += 1 ))
+      fi
+      drain
+    done
+  else
+    miss_dump keys-listing
+    (( MISSES += KEY_RUNS ))
+  fi
+else
+  (( MISSES += 1 ))
+fi
+stats_from "${vals[@]}"
+add_measured key_to_frame \
+  'key press to frame written, 95th percentile' 8 "$KEY_RUNS" \
+  'in the generated 3,459-entry folder, wait for "1/3459" in the status line, then send j and k alternately through the control client; time from before that write to the first byte of the next frame that pipe-pane delivers' \
+  'judged on the 95th percentile, as the plan says; the control send and the pane relay floor printed above are inside every number' \
+  p95 "${vals[*]}"
+
+# 5. preloaded image swap ---------------------------------------------------
+
+add_skip image_swap \
+  'preloaded image swap, key press to bytes written' \
+  'a key press can only swap an image when banger writes kitty graphics bytes, and it only does that with KITTY_WINDOW_ID; the private tmux shell has it unset, so a PNG preview is a text message and there are no image bytes to time'
+
+# 6. code preview, 120 lines -----------------------------------------------
+
+PTMO=12000000
+mkdir -p -- "$tmp/previews"
+marker_prefix='# bench-'
+for ((i = 0; i < RUNS; i++)); do
+  dir=$tmp/previews/p$i
+  mkdir -p -- "$dir"
+  {
+    printf '%s%d\n' "$marker_prefix" "$i"
+    for ((line = 2; line <= 120; line++)); do
+      printf 'x%d = %d\n' "$line" "$line"
+    done
+  } >"$dir/code-$i.py"
+done
+vals=()
+MISSES=0
+for ((i = 0; i < RUNS; i++)); do
+  dir=$tmp/previews/p$i
+  marker=${marker_prefix}${i}
+  ok=0
+  if fresh_shell; then
+    launch "$bin $dir"
+    first_byte=''
+    if read_first_byte 500000 "$LAUNCH_T0"; then
+      first_byte=$FIRST_BYTE_US
+    fi
+    if wait_text "$marker" "$PTMO" "$LAUNCH_T0"; then
+      delta=$WAIT_US
+      [[ -n $first_byte ]] && delta=$(( WAIT_US - first_byte ))
+      vals+=("$delta")
+      abs_vals+=("$WAIT_US")
+      ok=1
+    else
+      miss_dump preview
+    fi
+  fi
+  (( ok )) || (( MISSES += 1 ))
+done
+stats_from "${vals[@]}"
+note_preview="a folder with one 120-line .py file per run; measured from the app's first pane byte, so shell and terminal setup are not counted"
+add_measured code_preview_120 \
+  'code preview, 120 lines' 30 "$RUNS" \
+  "fresh echo-off shell per run; launch with a folder holding one 120-line .py file, then time from the app's first pane byte until the pane shows the first preview line" \
+  "$note_preview" \
+  median "${vals[*]}"
+
+# 7. banger-gui start to first frame ---------------------------------------
+
+if grep -q 'not built yet' "$ROOT/app/gui/main.blood" 2>/dev/null; then
+  add_skip gui_first_frame \
+    'banger-gui start to first frame' \
+    'banger-gui is still a stub (app/gui/main.blood only prints "not built yet") and even a built window needs a display, so its first frame cannot be observed from outside'
+else
+  add_skip gui_first_frame \
+    'banger-gui start to first frame' \
+    'a window needs a display and its first frame cannot be observed from outside the process without instrumentation; no terminal-app number can stand in for it'
+fi
+
+# --------------------------------------------------- pane relay overhead
+# A key and a byte through the same control client, pty and pipe-pane, with
+# `cat` on the other side: the floor inside every byte-timing number.
+ctl_cmd "respawn-pane -k -t bench $(tmux_quote 'stty -echo; exec cat')"
+sleep 0.2
+drain 0.03
+relay_vals=()
+for ((i = 0; i < 10; i++)); do
+  now_us
+  relay_t0=$REPLY
+  ctl_cmd "send-keys -t bench $(tmux_quote 'x') Enter"
+  if read_first_byte 1000000 "$relay_t0"; then
+    relay_vals+=("$FIRST_BYTE_US")
+  fi
+  drain 0.03
+done
+stats_from "${relay_vals[@]}"
+RLY_OVER_US=$MED_US
+
+# ------------------------------------------------------------------- output
+
+pass=0
+fail=0
+skipped=0
+for status in "${r_status[@]}"; do
+  case $status in
+    PASS) (( pass += 1 )) ;;
+    FAIL) (( fail += 1 )) ;;
+    *) (( skipped += 1 )) ;;
+  esac
+done
+
+nproc_count=$(nproc 2>/dev/null || echo 1)
+load_average=$(awk '{ print $1 }' /proc/loadavg 2>/dev/null || echo 0)
+tmux_version=$(tmux -V 2>/dev/null || echo 'tmux ?')
+measure_seconds=$(( SECONDS - measure_start ))
+
+if (( JSON )); then
+  printf '{\n'
+  printf '  "bench": "banger",\n'
+  printf '  "generated_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '  "pane": "%sx%s",\n' "$COLS" "$ROWS"
+  printf '  "nproc": %s,\n' "$nproc_count"
+  printf '  "load_average": %s,\n' "$load_average"
+  printf '  "tmux": "%s",\n' "$(json_escape "$tmux_version")"
+  printf '  "workspace": "%s",\n' "$(json_escape "$tmp")"
+  printf '  "workspace_kept": %s,\n' "$([[ $KEEP == 1 ]] && echo true || echo false)"
+  printf '  "fixtures": "%s",\n' "$(json_escape "$fixtures")"
+  printf '  "fixtures_generated": %s,\n' "$(( fixture_generation > 0 ? 1 : 0 ))"
+  printf '  "seconds": {"build": %s, "fixtures": %s, "measure": %s},\n' \
+    "$build_seconds" "$fixture_generation" "$measure_seconds"
+  printf '  "overhead": {\n'
+  printf '    "control_send_ms": %s,\n' "$(ms3 "$CTL_OVER_US")"
+  printf '    "capture_pane_ms": %s,\n' "$(ms3 "$CAP_OVER_US")"
+  printf '    "pane_relay_ms": %s,\n' "$(ms3 "$RLY_OVER_US")"
+  printf '    "clock_ms": %s\n' "$(ms3 "$CLOCK_US")"
+  printf '  },\n'
+  printf '  "results": [\n'
+  for ((i = 0; i < ${#r_name[@]}; i++)); do
+    printf '    {\n'
+    printf '      "name": "%s",\n' "$(json_escape "${r_name[$i]}")"
+    printf '      "target": "%s",\n' "$(json_escape "${r_target[$i]}")"
+    if [[ -n ${r_limit[$i]} ]]; then
+      printf '      "limit_ms": %s,\n' "${r_limit[$i]}"
+    else
+      printf '      "limit_ms": null,\n'
+    fi
+    printf '      "runs": %s,\n' "${r_runs[$i]}"
+    if [[ -n ${r_med[$i]} ]]; then
+      printf '      "median_ms": %s,\n' "$(ms2 "${r_med[$i]}")"
+      printf '      "worst_ms": %s,\n' "$(ms2 "${r_worst[$i]}")"
+    else
+      printf '      "median_ms": null,\n'
+      printf '      "worst_ms": null,\n'
+    fi
+    if [[ -n ${r_p95[$i]} ]]; then
+      printf '      "p95_ms": %s,\n' "$(ms2 "${r_p95[$i]}")"
+    fi
+    if (( r_miss[i] > 0 )); then
+      printf '      "untimed_runs": %s,\n' "${r_miss[$i]}"
+    fi
+    printf '      "status": "%s",\n' "$(json_escape "${r_status[$i]}")"
+    printf '      "method": "%s",\n' "$(json_escape "${r_method[$i]}")"
+    printf '      "note": "%s",\n' "$(json_escape "${r_note[$i]}")"
+    printf '      "values_ms": %s\n' "$(values_json "${r_values[$i]}")"
+    printf '    }%s\n' "$([[ $i -lt $(( ${#r_name[@]} - 1 )) ]] && echo , || echo '')"
+  done
+  printf '  ],\n'
+  printf '  "summary": {"pass": %s, "fail": %s, "skip": %s}\n' "$pass" "$fail" "$skipped"
+  printf '}\n'
+else
+  printf '\n'
+  printf 'banger bench: %s measured, %s skipped, from plans/banger.md speed targets\n' \
+    "$(( pass + fail ))" "$skipped"
+  printf 'pane %sx%s · %s cores · load average %s · %s\n' \
+    "$COLS" "$ROWS" "$nproc_count" "$load_average" "$tmux_version"
+  printf 'measuring overhead: capture-pane poll %s ms · control send %s ms · pane relay %s ms · clock %s ms\n' \
+    "$(ms3 "$CAP_OVER_US")" "$(ms3 "$CTL_OVER_US")" "$(ms3 "$RLY_OVER_US")" "$(ms3 "$CLOCK_US")"
+  printf 'time: build %ss · fixtures %ss · measure %ss\n' \
+    "$build_seconds" "$fixture_generation" "$measure_seconds"
+  for ((i = 0; i < ${#r_name[@]}; i++)); do
+    printf '\n%s. %s\n' "$((i + 1))" "${r_target[$i]}"
+    if [[ ${r_status[$i]} == SKIP ]]; then
+      printf '   SKIP: %s\n' "${r_note[$i]}"
+      continue
+    fi
+    printf '   limit %s ms · median %s ms · worst %s ms' \
+      "${r_limit[$i]}" "$(ms2 "${r_med[$i]}")" "$(ms2 "${r_worst[$i]}")"
+    if [[ -n ${r_p95[$i]} ]]; then
+      printf ' · p95 %s ms' "$(ms2 "${r_p95[$i]}")"
+    fi
+    printf '\n'
+    printf '   %s: %s of %s runs timed' \
+      "${r_status[$i]}" "$(( r_runs[i] - r_miss[i] ))" "${r_runs[$i]}"
+    if (( r_miss[i] > 0 )); then
+      printf ' (%s runs never reached the frame)' "${r_miss[$i]}"
+    fi
+    printf '\n'
+    printf '   method: %s\n' "${r_method[$i]}"
+    [[ -n ${r_note[$i]} ]] && printf '   note: %s\n' "${r_note[$i]}"
+    printf '   values (ms): %s\n' "$(values_text "${r_values[$i]}")"
+  done
+  printf '\n%s PASS · %s FAIL · %s SKIP\n' "$pass" "$fail" "$skipped"
+fi
+
+if (( fail > 0 )); then
+  exit 1
+fi
+exit 0

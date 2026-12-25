@@ -79,17 +79,22 @@ No Blood file manager turned up in a GitHub search.
 
 **Limits in version 1:** images need kitty outside tmux. No right-click menus. X11 only is tested.
 
-### Targets (checked by `scripts/bench`; none measured yet)
+### Targets (checked by `scripts/bench`; measured 2026-12-24)
 
 | Measure | Limit |
 |---|---|
 | `banger` start to first frame, 155-PNG screenshots folder | 50 ms |
-| `/usr/bin` (3,459 entries) listed and sorted by date | 50 ms |
+| `/usr/bin` (3,558 entries) listed and sorted by date | 50 ms |
 | Generated 100,000-file folder, first screen | 300 ms |
 | Key press to frame written, 95th percentile | 8 ms |
 | Preloaded image swap, key press to bytes written | 10 ms |
 | Code preview, 120 lines | 30 ms |
 | `banger-gui` start to first frame | 300 ms |
+
+Measured in a 160x45 tmux pane on 12 cores at load 7.3, 10 runs per row and 20 key presses:
+start 17.3 ms, `/usr/bin` sort 33.9 ms median (60.0 ms worst), 100,000-file first screen
+415.1 ms (**missed** the 300 ms limit), key press p95 4.59 ms, code preview 24.9 ms.
+Image swap and the window's first frame are SKIP: the harness cannot observe them.
 
 ## Contract
 
@@ -437,7 +442,8 @@ Adopt **latency budget** first: it turns "nice and fast" into something the swar
 - [x] Wave 3: `command-dispatch`, `preview-loader`, `cli-args`
 - [x] Wave 3a: `search-rules`, `launch-plan`, `user-data`, `bulk-rename`, `gui-chrome`, `tui-overlays`, `make-fixtures`
 - [x] `tui-app`, `gui-app`
-- [ ] Apps: `tui-wire`
+- [ ] Apps: `tui-wire` (code and 784 tests pass; manual key pass still unrecorded)
 - [x] Wave 4, first part: `install-docs`
 - [ ] Wave 4: `bench`, `key-parity`, `blood-tui` tested and admitted
+- [ ] `bench`: measured; 100,000-file first screen misses 300 ms at 415 ms median
 

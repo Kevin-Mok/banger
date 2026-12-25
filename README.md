@@ -2,7 +2,7 @@
 
 ![banger in kitty: the parent folder, three pictures, and a preview of the selected one](assets/image-preview.png)
 
-**A file manager inspired by [ranger](https://github.com/ranger/ranger), written in
+**A [ranger](https://github.com/ranger/ranger) rewrite in
 [Blood](https://github.com/anomalyco/blood).**
 
 banger is for people who already move through folders with ranger's keys and want a native
@@ -13,12 +13,12 @@ does badly.
 As a codebase, it shows how one tested core can drive two very different interfaces. Every
 command returns a list of effects instead of touching the disk, so the risky parts of a file
 manager (deleting, renaming, permissions, strange file names) are tested without risking a
-real file. The core and both interfaces have over 600 tests.
+real file. The core and both interfaces have over 780 tests.
 
-> **Status: early.** Both programs run: moving, opening, copying, renaming, deleting, tabs,
-> marks, and code and image previews. `banger-gui` adds the list and photo grid. Some commands
-> still answer "not wired yet", among them bookmarks, searching, tagging, bulk rename and the
-> help pager. The rest of this page describes version 0.1.0 as planned.
+> **Status: work in progress.** Both programs run: moving, opening, copying, renaming,
+> deleting, tabs, marks, bookmarks, searching, tagging, bulk rename, the help pager, and code
+> and image previews. `banger-gui` adds the list and photo grid. Keys are still being
+> audited against ranger's live key table.
 
 ![The banger window: a grid with file icons and a folder tile made of its own photos](assets/window-grid.png)
 
@@ -27,10 +27,10 @@ command is `banger`. This is a separate project, not made or endorsed by the ran
 shares no code with ranger: its behavior was taken from the manual and from watching ranger
 run.
 
-[Tech stack](#tech-stack-and-why-chosen) · [How it fits together](#how-it-fits-together) ·
-[Install](#install) · [First run](#first-run) · [Options](#options) ·
-[Differences from ranger](#what-differs-from-ranger) · [Limits](#known-limits) ·
-[Checks](#checks)
+[Tech stack](#tech-stack-and-why-chosen) · [Benchmarks](#benchmarks) ·
+[How it fits together](#how-it-fits-together) · [Install](#install) · [First run](#first-run) ·
+[Options](#options) · [Differences from ranger](#what-differs-from-ranger) ·
+[Limits](#known-limits) · [Checks](#checks)
 
 ## Tech Stack And Why Chosen
 
@@ -43,6 +43,34 @@ run.
 | Settings | Your ranger `rc.conf` | No second config to learn or keep in step. |
 | Previews | Small outside tools, all optional | `ffmpeg`, `pdftoppm` and others already do this well. A missing tool costs one kind of preview, not the program. |
 | Scripts | Bash | Building, checking and installing need nothing else. |
+
+## Benchmarks
+
+Measured with `scripts/bench --json` on 2026-12-24. The app ran in a private tmux pane
+(160×45) on 12 cores at load average 7.3, with fixtures from `scripts/make-fixtures
+--large`. Each row is 10 launches; the key row is 20 presses. PASS is judged on the median,
+except the key row, which uses its 95th percentile. The figures include the harness cost:
+3.4 ms per capture-pane poll, 1.6 ms pane relay, 0.08 ms control send.
+
+| Measure | Target | Median | Worst | Result |
+|---|---|---|---|---|
+| `banger` start to first frame, 155-PNG folder | 50 ms | 17.3 ms | 18.8 ms | PASS |
+| `/usr/bin` (3,558 entries) listed and sorted by date | 50 ms | 33.9 ms | 60.0 ms | PASS |
+| Generated 100,000-file folder, first screen | 300 ms | 415.1 ms | 718.3 ms | **Missed** |
+| Key press to frame written (95th percentile) | 8 ms | 4.59 ms | 4.65 ms | PASS |
+| Code preview, 120 lines | 30 ms | 24.9 ms | 27.8 ms | PASS |
+
+Two targets cannot be observed from outside the process, so the bench reports them as SKIP
+rather than PASS: image swap needs kitty graphics bytes, and the window's first frame needs
+instrumentation inside `banger-gui`. The 100,000-file first screen is the one known miss;
+the plan tracks it.
+
+Other processes were using most of the machine during this run, so the numbers are
+conservative. Reproduce with:
+
+```sh
+scripts/bench --json
+```
 
 ## How it fits together
 

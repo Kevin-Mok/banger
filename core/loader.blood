@@ -101,8 +101,9 @@ priv fn loader_ext(path: str) -> str {
     std.text.ascii_lower_str(path[dot + 1u64..path.len()].clone())
 }
 
+/// `.ts` is left out: it is far more often TypeScript than video.
 priv fn loader_video_ext(e: str) -> bool {
-    e == "mp4" || e == "m4v" || e == "mkv" || e == "webm" || e == "mov" || e == "avi" || e == "mpg" || e == "mpeg" || e == "ogv" || e == "ogm" || e == "wmv" || e == "flv" || e == "3gp" || e == "ts" || e == "m2ts"
+    e == "mp4" || e == "m4v" || e == "mkv" || e == "webm" || e == "mov" || e == "avi" || e == "mpg" || e == "mpeg" || e == "ogv" || e == "ogm" || e == "wmv" || e == "flv" || e == "3gp" || e == "m2ts"
 }
 
 /// Formats the shared thumbnail cache decodes, plus the ones an external tool converts.
@@ -210,7 +211,9 @@ priv fn loader_archive_preview(path: str) -> Preview needs { std.sys.Process } {
         lines.push(move one)
         i += 1u64
     }
-    if lines.is_empty() { return Preview.Message { text: "empty archive" } }
+    if lines.is_empty() {
+        return Preview.Message { text: if run.status is .Code { code: 0 } { "empty archive" } else { "cannot read the archive" } }
+    }
     Preview.Text { lines, truncated: total > n }
 }
 
@@ -257,9 +260,10 @@ pub fn load_preview(cache: str, path: str, cols: u16, rows: u16) -> Preview need
     if kind is std.sys.FileKind.Dir { return loader_dir_preview(target) }
     if len == 0u64 { return Preview.Message { text: "empty file" } }
     let ext = loader_ext(target)
-    if ext == "png" { return loader_image_at(target) }
+    // Photos saved with a wrong `.png` name go through the thumbnail tools, which read the content.
+    if ext == "png" && loader_png_size(target.clone()).is_some() { return loader_image_at(target) }
     if loader_archive_name(target) { return loader_archive_preview(target) }
-    if loader_tool_ext(ext) { return loader_thumb_preview(cache, target) }
+    if ext == "png" || loader_tool_ext(ext) { return loader_thumb_preview(cache, target) }
     match try text_preview(target, cols, rows) {
         .Ok(seen) => seen,
         .Err(e) => Preview.Message { text: loader_io_text(e.kind) },
@@ -306,9 +310,14 @@ priv fn loader_cache_take(mut c: Vec<LoaderCached>, path: str, cols: u16, rows: 
 
 // ---- the loader state ---------------------------------------------------------
 
+/// A folder's column and its preview are separate work, so each has its own key.
+priv fn loader_key(kind: LoaderKind, path: str) -> str {
+    if kind is .Folder { "column:$path" } else { "preview:$path" }
+}
+
 /// A flat list of the jobs in `v` whose path is not already loading, first one first.
 priv fn loader_take_job(mut v: Vec<LoaderJob>, in_flight: Vec<str>) -> Option<LoaderJob> {
-    let at = std.Vec.find_index<LoaderJob>(v, |j: LoaderJob| -> bool { !in_flight.contains(j.path.clone()) })
+    let at = std.Vec.find_index<LoaderJob>(v, |j: LoaderJob| -> bool { !in_flight.contains(loader_key(j.kind, j.path)) })
     match at {
         .Some(k) => {
             let job = std.Vec.get_cloned<LoaderJob>(v, k)
@@ -319,12 +328,12 @@ priv fn loader_take_job(mut v: Vec<LoaderJob>, in_flight: Vec<str>) -> Option<Lo
     }
 }
 
-/// Removes the first `path` from the loading list.
-priv fn loader_unmark(mut st: LoaderState, path: str) {
+/// Removes the first `key` from the loading list.
+priv fn loader_unmark(mut st: LoaderState, key: str) {
     let kept: Vec<str> = Vec.new()
     let done: bool = false
     for p in move std.mem.take(mut st.in_flight) {
-        if !done && p == path {
+        if !done && p == key {
             done = true
             continue
         }
@@ -347,9 +356,9 @@ priv fn loader_next(l: Loader) -> Option<LoaderJob> {
     std.sync.Shared.with_mutex<LoaderState, Option<LoaderJob>>(l.state, |mut st| -> Option<LoaderJob> {
         if st.closed { return .None }
         let want = st.show_path.clone()
-        if st.show_pending && !st.in_flight.contains(want.clone()) {
+        if st.show_pending && !st.in_flight.contains(loader_key(LoaderKind.Show, want)) {
             st.show_pending = false
-            st.in_flight.push(want.clone())
+            st.in_flight.push(loader_key(LoaderKind.Show, want))
             return .Some(LoaderJob {
                 id: st.shown_id,
                 kind: LoaderKind.Show,
@@ -363,7 +372,7 @@ priv fn loader_next(l: Loader) -> Option<LoaderJob> {
         let folder = loader_take_job(mut st.folders, st.in_flight)
         match folder {
             .Some(job) => {
-                st.in_flight.push(job.path.clone())
+                st.in_flight.push(loader_key(job.kind, job.path))
                 return .Some(job)
             },
             .None => {},
@@ -371,7 +380,7 @@ priv fn loader_next(l: Loader) -> Option<LoaderJob> {
         let near = loader_take_job(mut st.near, st.in_flight)
         match near {
             .Some(job) => {
-                st.in_flight.push(job.path.clone())
+                st.in_flight.push(loader_key(job.kind, job.path))
                 return .Some(job)
             },
             .None => {},
@@ -407,7 +416,7 @@ priv fn loader_column(path: str, o: ListOptions) -> Column needs { std.sys.Fs, s
 /// Delivers a preview unless its selection is old, and promotes a neighbour that became the selection.
 priv fn loader_finish(l: Loader, move job: LoaderJob, move preview: Preview) {
     std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
-        loader_unmark(mut st, job.path.clone())
+        loader_unmark(mut st, loader_key(job.kind, job.path))
         let latest = st.shown_id
         if job.kind is .Show {
             if job.id == latest {
@@ -441,7 +450,7 @@ priv fn loader_finish(l: Loader, move job: LoaderJob, move preview: Preview) {
 
 priv fn loader_finish_dir(l: Loader, move job: LoaderJob, move column: Column) {
     std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
-        loader_unmark(mut st, job.path.clone())
+        loader_unmark(mut st, loader_key(job.kind, job.path))
         st.results.push(LoaderResult {
             kind: LoaderKind.Folder,
             id: 0u64,
@@ -544,7 +553,7 @@ pub fn Loader.request(mut l: Loader, path: str, cols: u16, rows: u16, near: Vec<
         let jobs: Vec<LoaderJob> = Vec.new()
         for p in near {
             if p == path { continue }
-            if !loader_jobs_have(jobs, p.clone()) && !st.in_flight.contains(p.clone()) {
+            if !loader_jobs_have(jobs, p.clone()) && !st.in_flight.contains(loader_key(LoaderKind.Near, p)) {
                 jobs.push(LoaderJob { id: 0u64, kind: LoaderKind.Near, path: p.clone(), cols, rows, opts: ListOptions {}, epoch: st.near_epoch })
             }
         }
@@ -563,13 +572,16 @@ priv fn loader_jobs_have(jobs: Vec<LoaderJob>, path: str) -> bool {
     false
 }
 
-/// Queues one folder. A folder already queued or loading is not queued again. This never touches the disk.
+/// Queues one folder. One already queued takes the new options. One being read now is read again after it,
+/// because its options or files may have changed. This never touches the disk.
 pub fn Loader.load_dir(mut l: Loader, path: str, o: ListOptions) {
     let added = std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
         if st.closed { return false }
-        if st.in_flight.contains(path.clone()) { return false }
-        for job in st.folders {
-            if job.path == path { return false }
+        for i in 0..st.folders.len() {
+            if st.folders[i].path == path {
+                st.folders[i].opts = o.clone()
+                return false
+            }
         }
         st.folders.push(LoaderJob {
             id: 0u64,
@@ -642,10 +654,13 @@ priv fn loader_cache_lookup(l: Loader, path: str, cols: u16, rows: u16, mtime_ns
     })
 }
 
+/// One pending wake is enough: a worker looks for every job before it sleeps again.
+priv fn loader_wake_channel() -> std.sync.Channel<u8> { std.sync.Channel.new<u8>(1u64) }
+
 /// One worker. It returns after `close`. With nothing to do it sleeps on its channel until a
 /// request, a folder, a neighbour or `close` wakes it.
 pub fn Loader.work(move l: Loader) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let ch: std.sync.Channel<u8> = std.sync.Channel.new<u8>(0u64)
+    let ch = loader_wake_channel()
     let rx = std.sync.Channel.with_receiver<u8, std.sync.Receiver<u8>>(ch, |r| std.sync.Receiver.share<u8>(r))
     let sink = std.sync.Channel.sink<u8>(ch)
     defer std.sync.Receiver.release<u8>(move rx)

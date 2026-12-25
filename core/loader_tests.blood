@@ -169,7 +169,7 @@ test "a fifo is a message and is never opened" {
 
 test "a device is a message and is never opened" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let seen: Preview = load_preview("/tmp/opencode/rb-loader-cache", "/dev/null", 80u16, 24u16)
+        let seen: Preview = load_preview("/nonexistent", "/dev/null", 80u16, 24u16)
         match seen {
             .Message { text } => assert text.contains("regular"),
             _ => assert false,
@@ -437,5 +437,105 @@ test "the preview cache keeps five entries and forgets a changed file" {
         assert loader_cache_take(mut c, "/p5", 80u16, 24u16, 1000i64) is .Some(_)
         assert loader_cache_take(mut c, "/p1", 80u16, 24u16, 2000i64) is .None
         assert c.len() == 3u64
+    }
+}
+
+test "a wake that comes before the worker sleeps is kept" {
+    let ch = loader_wake_channel()
+    let sink = std.sync.Channel.sink<u8>(ch)
+    assert std.sync.Sink.try_send<u8>(sink, 0u8) is .Ok(_)
+    assert std.sync.Channel.len<u8>(ch) == 1u64
+    std.sync.Sink.release<u8>(move sink)
+    std.sync.Channel.release<u8>(move ch)
+}
+
+test "entering a folder while its preview loads still loads the folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-enter")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let l = Loader.new(std.path.join(root.clone(), "cache"))
+        let _ = l.request(root.clone(), 80u16, 24u16, Vec.new<str>())
+        let job = loader_next(l)
+        l.load_dir(root.clone(), ListOptions {})
+        match job {
+            .Some(j) => loader_run(l, move j),
+            .None => assert false,
+        }
+        while loader_step(l) {}
+        let folders: u64 = 0
+        for r in l.poll() { if r is .Folder { .. } { folders += 1u64 } }
+        Loader.close(move l)
+        assert folders == 1u64
+    }
+}
+
+test "a folder asked for again with other options uses the newest options" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-opts")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        loader_test_text(std.path.join(root.clone(), ".hidden"), "x\n")?
+        let l = Loader.new("/nonexistent")
+        // Once while queued, once while already loading.
+        l.load_dir(root.clone(), ListOptions {})
+        l.load_dir(root.clone(), ListOptions { show_hidden: true })
+        let job = loader_next(l)
+        l.load_dir(root.clone(), ListOptions { show_hidden: false })
+        let seen: Vec<u64> = []
+        match job {
+            .Some(j) => loader_run(l, move j),
+            .None => assert false,
+        }
+        while loader_step(l) {}
+        for r in l.poll() {
+            match r {
+                .Folder { column } => seen.push(column.entries.len()),
+                _ => {},
+            }
+        }
+        Loader.close(move l)
+        assert seen == [1u64, 0u64]
+    }
+}
+
+test "a TypeScript file is text, not video" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-ts")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let src = std.path.join(root.clone(), "app.ts")
+        loader_test_text(src.clone(), "const a = 1\n")?
+        let seen: Preview = load_preview(std.path.join(root.clone(), "cache"), src, 80u16, 24u16)
+        assert seen is .Text { .. }
+    }
+}
+
+test "a photo with the wrong .png name still shows" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-misnamed")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let src = std.path.join(root.clone(), "photo.png")
+        let c = std.sys.command("convert")
+        for a in ["-size", "40x30", "xc:red", "jpg:$src"] { std.sys.arg(mut c, a) }
+        let _ = std.sys.Process.run(c)?
+        let seen: Preview = load_preview(std.path.join(root.clone(), "cache"), src, 80u16, 24u16)
+        assert seen is .Image { .. }
+    }
+}
+
+test "a damaged archive is not called empty" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("banger-loader-badzip")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.r#test.TempDir.path(t)
+        let src = std.path.join(root.clone(), "bad.zip")
+        loader_test_text(src.clone(), "this is not a zip\n")?
+        let seen: Preview = load_preview("/nonexistent", src, 80u16, 24u16)
+        match seen {
+            .Message { text } => assert text == "cannot read the archive",
+            _ => assert false,
+        }
     }
 }

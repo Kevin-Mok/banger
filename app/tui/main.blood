@@ -298,7 +298,7 @@ fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Lo
                     a.message = "cannot write ${file}"
                     a.bad = true
                 } else {
-                    let l = bangercore.Launch { line: "${a.editor} \"$@\"", args: [file], wait: true }
+                    let l = bangercore.Launch { line: "${a.editor} \"$@\"", args: [file] }
                     child = .Some(app_child(l, a.browser.here()))
                 }
             },

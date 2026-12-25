@@ -24,7 +24,8 @@ pub struct Scout {
 }
 
 /// What the app must do after a scout.
-/// `filter` is `Some(pattern)` when a filter must be applied and `.None` when it must be cleared.
+/// `filter` is `Some(pattern)` when a filter must be applied. `.None` clears it only when the scout
+/// has `-f` or `-p`; a plain search leaves the filter alone.
 /// The app applies it with `scout_matches`, so glob, regex and invert keep working.
 @derive(Eq, Show)
 pub struct ScoutResult { filter: Option<str>, open: bool, close: bool, found: u64 }
@@ -154,7 +155,7 @@ pub fn scout_matches(s: Scout, names: Vec<str>) -> Vec<bool> {
 }
 
 /// Searches, moves the cursor and marks. Pure: no folder is listed and no file is opened.
-/// The cursor goes to the first match at or after it, or to the first match from the top
+/// The cursor goes to the first match at or after it, wrapping around, or to the first match from the top
 /// while typing with `-t` so a refined pattern can move back up. On enter, `-m` marks and
 /// `-M` unmarks every match (unmark wins if both are set); visual mode ends first.
 /// `open` is set by `-e` on enter, or by `-a` when exactly one row matches. `close` is false
@@ -175,8 +176,15 @@ pub fn run_scout(mut b: Browser, s: Scout, entered: bool) -> ScoutResult {
     let filtering = (s.filter && (s.as_you_type || entered)) || (s.permanent && entered)
     let filter: Option<str> = if filtering && !s.pattern.is_empty() { .Some(s.pattern.clone()) } else { .None }
     let from = if s.as_you_type { 0 } else { start }
-    if found > 0 {
-        match scout_first(hits, from) {
+    // Nothing typed yet matches every row, which must not move the cursor or open a file.
+    let typed = !s.pattern.is_empty()
+    if entered && typed && !s.filter && !s.permanent && !s.mark && !s.unmark { b.search = s.pattern.clone() }
+    if found > 0 && typed {
+        let at: Option<u64> = match scout_first(hits, from) {
+            .Some(i) => Option.Some(i),
+            .None => scout_first(hits, 0),
+        }
+        match at {
             .Some(i) => b.move_to(i.to_i64())
             .None => {}
         }
@@ -200,7 +208,7 @@ pub fn run_scout(mut b: Browser, s: Scout, entered: bool) -> ScoutResult {
         .None => {}
     }
     let on_match = found > 0 && now < hits.len() && hits[now]
-    let open = on_match && ((s.open_on_enter && entered) || (s.auto_open && found == 1))
+    let open = on_match && ((s.open_on_enter && entered) || (s.auto_open && typed && found == 1))
     let dir_target = false
     match b.selected() {
         .Some(e) => { dir_target = e.is_dir() }

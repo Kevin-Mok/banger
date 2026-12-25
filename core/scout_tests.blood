@@ -263,7 +263,7 @@ test "hostile names are plain bytes, never interpreted" {
     assert scout_test_matched(scout_test_pat(""), names.clone()) == std.text.join(names, ",")
 }
 
-test "run_scout moves to the first match at or after the cursor" {
+test "run_scout moves to the first match at or after the cursor, then wraps" {
     let b = scout_test_browser_at(scout_test_entries(["a.txt", "b.py", "c.py", "d.log"], .File), 0)
     let s = scout_test_pat("py")
     let r = run_scout(mut b, s, true)
@@ -272,7 +272,7 @@ test "run_scout moves to the first match at or after the cursor" {
     b.move_to(3)
     let r2 = run_scout(mut b, s, true)
     assert r2.found == 2
-    assert scout_test_cursor(b) == "d.log"
+    assert scout_test_cursor(b) == "b.py"
 }
 
 test "typing refines from the first row and an empty pattern clears the filter" {
@@ -292,7 +292,7 @@ test "typing refines from the first row and an empty pattern clears the filter" 
     empty.as_you_type = true
     empty.filter = true
     let r3 = run_scout(mut b, empty, false)
-    assert scout_test_cursor(b) == "a.txt"
+    assert scout_test_cursor(b) == "b.py"
     assert scout_test_filter(r3) == ""
 }
 
@@ -416,4 +416,22 @@ test "an empty or unloaded folder finds nothing and still clears a filter" {
     let r3 = run_scout(mut unloaded, s, true)
     assert r3.found == 0
     assert !r3.open
+}
+
+test "find with nothing typed yet neither moves nor opens the only file" {
+    let b = scout_test_browser_at(scout_test_entries(["only.txt"], .File), 0)
+    let r = run_scout(mut b, parse_scout("-aeit "), false)
+    assert !r.open
+    assert !r.close
+    let c = scout_test_browser_at(scout_test_entries(["a", "b", "c"], .File), 2)
+    let _ = run_scout(mut c, parse_scout("-aeit "), false)
+    assert scout_test_cursor(c) == "c"
+}
+
+test "a search on enter is what search_next repeats, a filter is not" {
+    let b = scout_test_browser_at(scout_test_entries(["a.py", "b", "c.py"], .File), 0)
+    let _ = run_scout(mut b, parse_scout("-rs py"), true)
+    assert b.search == "py"
+    let _ = run_scout(mut b, parse_scout("-prt b"), true)
+    assert b.search == "py"
 }

@@ -1,14 +1,243 @@
 /// Image textures for the window. At most 256 MiB.
+/// The pool never reads files: a background loader decodes what `next` asks for and calls `offer`.
 namespace rbgui
 
-pub struct ImagePool { priv stub: u8 = 0 }
+const POOL_LIMIT: u64 = 268435456u64
+const POOL_UPLOADS: u64 = 4u64
+const POOL_WAITING: u64 = 8u64
 
-pub fn ImagePool.new() -> ImagePool { ImagePool {} }
+/// Decoded RGBA8 sRGB pixels, the shape `ui.Window.upload_image` takes.
+pub struct PoolBitmap { w: u64, h: u64, rgba: Vec<u8> }
+
+struct PoolSlot {
+    path: str,
+    handed: bool,
+    failed: bool,
+    rgba: Vec<u8>,
+    rw: u64,
+    rh: u64,
+    img: ui.ImageId,
+    loaded_edge: u32,
+    loaded: u64,
+    seq: u64,
+}
+
+pub struct ImagePool { priv wanted: Vec<str>, priv edge: u32, priv slots: Vec<PoolSlot>, priv clock: u64 }
+
+pub fn ImagePool.new() -> ImagePool {
+    ImagePool { wanted: Vec.new(), edge: 0, slots: Vec.new(), clock: 0 }
+}
+
+/// Bytes of a square texture `edge` pixels wide.
+fn pool_square_bytes(edge: u32) -> u64 {
+    let e = edge.to_u64()
+    e * e * 4
+}
+
+fn ImagePool.pool_index_of(p: ImagePool, path: str) -> Option<u64> {
+    for i in 0..p.slots.len() {
+        if p.slots[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+fn ImagePool.pool_is_wanted(p: ImagePool, path: str) -> bool { p.wanted.contains(path) }
+
+/// Bytes of wanted textures, plus the bound of each wanted image still waiting.
+/// A stale texture is replaced in place, so its peak is the larger of old and new.
+fn ImagePool.pool_planned_bytes(p: ImagePool) -> u64 {
+    let total: u64 = 0
+    let bound = pool_square_bytes(p.edge)
+    for i in 0..p.slots.len() {
+        let s = p.slots[i]
+        if !p.pool_is_wanted(s.path) { continue }
+        total = total + s.rgba.len()
+        if s.handed {
+            if s.img.is_none() { total = total + bound }
+            else if s.loaded > bound { total = total + s.loaded }
+            else { total = total + bound }
+        } else if !s.img.is_none() {
+            if s.loaded_edge == p.edge { total = total + s.loaded }
+            else if s.loaded > bound { total = total + s.loaded }
+            else { total = total + bound }
+        }
+    }
+    total
+}
+
+/// Wanted decodes waiting to be uploaded: handed out or holding pixels.
+fn ImagePool.pool_waiting_count(p: ImagePool) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.slots.len() {
+        let s = p.slots[i]
+        if !p.pool_is_wanted(s.path) { continue }
+        if s.handed || s.rgba.len() > 0 { n = n + 1 }
+    }
+    n
+}
 
 /// Asks for these images, most wanted first. Replaces the previous list.
-pub fn ImagePool.want(mut _p: ImagePool, _paths: [str], _edge: u32) {}
+/// A new `edge` makes every texture stale: handouts and failures are forgotten, old textures stay until replaced.
+pub fn ImagePool.want(mut p: ImagePool, paths: [str], edge: u32) {
+    if edge != p.edge {
+        p.edge = edge
+        for i in 0..p.slots.len() {
+            p.slots[i].handed = false
+            p.slots[i].failed = false
+            p.slots[i].rgba = Vec.new()
+        }
+    }
+    p.wanted = Vec.new()
+    for i in 0..paths.len() { p.wanted.push(paths[i].clone()) }
+    for i in 0..p.slots.len() {
+        if !p.pool_is_wanted(p.slots[i].path) {
+            p.slots[i].handed = false
+            p.slots[i].failed = false
+            p.slots[i].rgba = Vec.new()
+        }
+    }
+}
 
-pub fn ImagePool.get(_p: ImagePool, _path: str) -> Option<ui.ImageId> { .None }
+pub fn ImagePool.get(p: ImagePool, path: str) -> Option<ui.ImageId> {
+    match p.pool_index_of(path) {
+        .Some(i) => if p.slots[i].img.is_none() { .None } else { .Some(p.slots[i].img) }
+        .None => .None,
+    }
+}
 
-/// Uploads up to `budget` decoded images.
-pub fn ImagePool.pump(mut _p: ImagePool, mut w: ui.Window, _budget: u64) needs { ui.WindowHost } { w.release_image(ui.ImageId.none()) }
+/// Up to `n` wanted paths to decode now, most wanted first. Stops at the first one that would not fit beside the others.
+pub fn ImagePool.next(mut p: ImagePool, n: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let planned: u64 = p.pool_planned_bytes()
+    let waiting: u64 = p.pool_waiting_count()
+    for i in 0..p.wanted.len() {
+        if out.len() >= n || waiting >= POOL_WAITING { break }
+        let path = p.wanted[i].clone()
+        let at = p.pool_index_of(path)
+        match at {
+            .Some(j) => {
+                let s = p.slots[j]
+                if s.handed || s.failed || s.rgba.len() > 0 { continue }
+                if !s.img.is_none() && s.loaded_edge == p.edge { continue }
+            }
+            .None => {}
+        }
+        let cost = pool_square_bytes(p.edge)
+        let extra = match at {
+            .None => cost,
+            .Some(j) => if p.slots[j].img.is_none() && !p.slots[j].handed { cost } else { 0 },
+        }
+        if planned + extra > POOL_LIMIT { break }
+        match at {
+            .Some(j) => p.slots[j].handed = true
+            .None => {
+                p.slots.push(PoolSlot {
+                    path: path.clone(), handed: true, failed: false, rgba: Vec.new(),
+                    rw: 0, rh: 0, img: ui.ImageId.none(), loaded_edge: 0, loaded: 0, seq: 0,
+                })
+            }
+        }
+        planned = planned + extra
+        waiting = waiting + 1
+        out.push(path)
+    }
+    out
+}
+
+/// Gives back a decode from `next`. `.None` marks a failed decode. Ignored unless `path` is still wanted at `edge`.
+pub fn ImagePool.offer(mut p: ImagePool, path: str, edge: u32, move image: Option<PoolBitmap>) {
+    if edge != p.edge || !p.pool_is_wanted(path) { return }
+    let at = match p.pool_index_of(path) {
+        .Some(j) => j,
+        .None => {
+            p.slots.push(PoolSlot {
+                path: path.clone(), handed: false, failed: false, rgba: Vec.new(),
+                rw: 0, rh: 0, img: ui.ImageId.none(), loaded_edge: 0, loaded: 0, seq: 0,
+            })
+            p.slots.len() - 1
+        }
+    }
+    if !p.slots[at].img.is_none() && p.slots[at].loaded_edge == edge { p.slots[at].handed = false; return }
+    if p.slots[at].rgba.len() > 0 { return }
+    p.slots[at].handed = false
+    match image {
+        .Some(b) => {
+            let bytes = b.w * b.h * 4
+            if b.w == 0 || b.h == 0 || b.rgba.len() != bytes || bytes > POOL_LIMIT {
+                p.slots[at].failed = true
+            } else {
+                p.slots[at].rgba = b.rgba
+                p.slots[at].rw = b.w
+                p.slots[at].rh = b.h
+            }
+        }
+        .None => p.slots[at].failed = true
+    }
+}
+
+/// Frees the least recently uploaded image that is no longer wanted. Returns false when there is none.
+fn ImagePool.pool_evict_one(mut p: ImagePool, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let best: Option<u64> = .None
+    for i in 0..p.slots.len() {
+        let s = p.slots[i]
+        if s.img.is_none() || p.pool_is_wanted(s.path) { continue }
+        match best {
+            .None => best = .Some(i),
+            .Some(b) => if s.seq < p.slots[b].seq { best = .Some(i) },
+        }
+    }
+    match best {
+        .None => false,
+        .Some(b) => {
+            w.release_image(p.slots[b].img)
+            p.slots[b].img = ui.ImageId.none()
+            p.slots[b].loaded = 0
+            p.slots[b].loaded_edge = 0
+            true
+        }
+    }
+}
+
+fn ImagePool.pool_loaded_total(p: ImagePool) -> u64 {
+    let total: u64 = 0
+    for i in 0..p.slots.len() { total = total + p.slots[i].loaded }
+    total
+}
+
+/// Uploads at most `min(budget, 4)` waiting images, in want order. Frees unwanted images to make room, never wanted ones.
+pub fn ImagePool.pump(mut p: ImagePool, mut w: ui.Window, budget: u64) needs { ui.WindowHost } {
+    let limit = if budget < POOL_UPLOADS { budget } else { POOL_UPLOADS }
+    let done: u64 = 0
+    for i in 0..p.wanted.len() {
+        if done >= limit { break }
+        let at = match p.pool_index_of(p.wanted[i]) {
+            .Some(j) => j,
+            .None => continue,
+        }
+        if p.slots[at].rgba.len() == 0 { continue }
+        let need = p.slots[at].rgba.len()
+        let old = p.slots[at].loaded
+        let fits = true
+        while p.pool_loaded_total() - old + need > POOL_LIMIT {
+            if !p.pool_evict_one(mut w) { fits = false; break }
+        }
+        if !fits { break }
+        // The old texture is replaced in place, so the peak stays at one texture per image.
+        let id = w.replace_image(p.slots[at].img, p.slots[at].rgba, p.slots[at].rw, p.slots[at].rh)
+        p.slots[at].rgba = Vec.new()
+        done = done + 1
+        if id.is_none() {
+            if !p.slots[at].img.is_none() { w.release_image(p.slots[at].img) }
+            p.slots[at].img = ui.ImageId.none()
+            p.slots[at].loaded = 0
+            p.slots[at].loaded_edge = 0
+            p.slots[at].failed = true
+            continue
+        }
+        p.slots[at].img = id
+        p.slots[at].loaded = need
+        p.slots[at].loaded_edge = p.edge
+        p.clock = p.clock + 1
+        p.slots[at].seq = p.clock
+    }
+}

@@ -1,0 +1,158 @@
+namespace rbgui
+
+fn pool_test_names(v: Vec<str>) -> str { std.text.join(v, ",") }
+
+fn pool_test_bitmap(edge: u64) -> Option<PoolBitmap> {
+    let px = Vec.new()
+    for _ in 0..edge * edge * 4 { px.push(0u8) }
+    .Some(PoolBitmap { w: edge, h: edge, rgba: px })
+}
+
+test "next hands out wanted paths in order, up to n" {
+    let p = ImagePool.new()
+    p.want(["a", "b", "c"], 64)
+    assert pool_test_names(p.next(2)) == "a,b"
+}
+
+test "next skips paths already handed out" {
+    let p = ImagePool.new()
+    p.want(["a", "b", "c"], 64)
+    let _ = p.next(1)
+    assert pool_test_names(p.next(5)) == "b,c"
+}
+
+test "next returns nothing for an empty want list" {
+    let p = ImagePool.new()
+    assert p.next(5).len() == 0
+}
+
+test "get is None before an image is uploaded" {
+    let p = ImagePool.new()
+    p.want(["a"], 64)
+    assert p.get("a").is_none()
+}
+
+test "a path that left want while handed out is handed out again" {
+    let p = ImagePool.new()
+    p.want(["a"], 64)
+    assert pool_test_names(p.next(1)) == "a"
+    p.want(["b"], 64)
+    p.want(["a"], 64)
+    assert pool_test_names(p.next(1)) == "a"
+}
+
+test "an offer for a path no longer wanted is dropped" {
+    let p = ImagePool.new()
+    p.want(["a"], 2)
+    let _ = p.next(1)
+    p.want(["b"], 2)
+    p.offer("a", 2, pool_test_bitmap(2))
+    p.want(["a"], 2)
+    assert pool_test_names(p.next(1)) == "a"
+}
+
+test "an offer for an old edge is dropped and the path is handed out again" {
+    let p = ImagePool.new()
+    p.want(["a"], 2)
+    assert pool_test_names(p.next(1)) == "a"
+    p.want(["a"], 4)
+    p.offer("a", 2, pool_test_bitmap(2))
+    assert pool_test_names(p.next(1)) == "a"
+}
+
+test "a failed decode is not handed out again while wanted" {
+    let p = ImagePool.new()
+    p.want(["a", "b"], 64)
+    assert pool_test_names(p.next(1)) == "a"
+    p.offer("a", 64, .None)
+    assert pool_test_names(p.next(5)) == "b"
+}
+
+test "a failed decode is retried after the path left want" {
+    let p = ImagePool.new()
+    p.want(["a"], 64)
+    let _ = p.next(1)
+    p.offer("a", 64, .None)
+    p.want(["b"], 64)
+    p.want(["a"], 64)
+    assert pool_test_names(p.next(1)) == "a"
+}
+
+test "a bitmap whose size does not match its pixels counts as a failure" {
+    let p = ImagePool.new()
+    p.want(["a"], 4)
+    let _ = p.next(1)
+    let short = Vec.new()
+    short.push(0u8)
+    p.offer("a", 4, .Some(PoolBitmap { w: 4, h: 4, rgba: short }))
+    assert p.next(5).len() == 0
+}
+
+test "next never plans more than 256 MiB of textures" {
+    let p = ImagePool.new()
+    p.want(["a", "b", "c"], 8192)
+    assert pool_test_names(p.next(3)) == "a"
+}
+
+test "next plans four 4096 px images, the most that fit in 256 MiB" {
+    let p = ImagePool.new()
+    p.want(["a", "b", "c", "d", "e"], 4096)
+    assert pool_test_names(p.next(10)) == "a,b,c,d"
+}
+
+test "next limits decoded images waiting for upload to eight" {
+    let p = ImagePool.new()
+    p.want(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"], 16)
+    assert p.next(20).len() == 8
+}
+
+test "pump with a headless window does not retry a failed upload" {
+    provide { ui.WindowHost } {
+        let p = ImagePool.new()
+        p.want(["a"], 2)
+        let _ = p.next(1)
+        p.offer("a", 2, pool_test_bitmap(2))
+        let w = ui.Window.headless(ui.tokens.Theme.Dark)
+        p.pump(mut w, 4)
+        assert p.get("a").is_none()
+        assert p.next(5).len() == 0
+    }
+}
+
+test "pump uploads at most min(budget, 4) waiting images" {
+    provide { ui.WindowHost } {
+        let p = ImagePool.new()
+        p.want(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "q"], 16)
+        let _ = p.next(20)
+        p.offer("a", 16, pool_test_bitmap(16))
+        p.offer("b", 16, pool_test_bitmap(16))
+        p.offer("c", 16, pool_test_bitmap(16))
+        p.offer("d", 16, pool_test_bitmap(16))
+        p.offer("e", 16, pool_test_bitmap(16))
+        p.offer("f", 16, pool_test_bitmap(16))
+        p.offer("g", 16, pool_test_bitmap(16))
+        p.offer("h", 16, pool_test_bitmap(16))
+        let w = ui.Window.headless(ui.tokens.Theme.Dark)
+        p.pump(mut w, 4)
+        assert pool_test_names(p.next(20)) == "i,j,k,l"
+    }
+}
+
+test "pump with budget two uploads only two waiting images" {
+    provide { ui.WindowHost } {
+        let p = ImagePool.new()
+        p.want(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"], 16)
+        let _ = p.next(20)
+        p.offer("a", 16, pool_test_bitmap(16))
+        p.offer("b", 16, pool_test_bitmap(16))
+        p.offer("c", 16, pool_test_bitmap(16))
+        p.offer("d", 16, pool_test_bitmap(16))
+        p.offer("e", 16, pool_test_bitmap(16))
+        p.offer("f", 16, pool_test_bitmap(16))
+        p.offer("g", 16, pool_test_bitmap(16))
+        p.offer("h", 16, pool_test_bitmap(16))
+        let w = ui.Window.headless(ui.tokens.Theme.Dark)
+        p.pump(mut w, 2)
+        assert pool_test_names(p.next(20)) == "i,j"
+    }
+}

@@ -1,0 +1,216 @@
+namespace banger
+
+// The command line and its two reports are pure, so no test touches the disk.
+// Expected JSON is written out by hand; it is the contract other tools parse.
+
+fn cli_test_entry(name: str) -> bangercore.Entry {
+    bangercore.Entry { name: name.clone(), kind: .File }
+}
+
+fn cli_test_dir(name: str) -> bangercore.Entry {
+    bangercore.Entry { name: name.clone(), kind: .Dir }
+}
+
+fn cli_test_config() -> bangercore.Config {
+    bangercore.Config {
+        settings: Map.new<str, str>()
+        aliases: Map.new<str, str>()
+        binds: [
+            bangercore.Bind { context: .Browser, chord: "q", command: "quit" }
+            bangercore.Bind { context: .Pager, chord: "Q", command: "close \"now\"" }
+        ]
+        unsupported: ["/c:1: eval os.system('x')"]
+    }
+}
+
+fn cli_test_empty_config() -> bangercore.Config {
+    bangercore.Config { settings: Map.new<str, str>(), aliases: Map.new<str, str>(), binds: [], unsupported: [] }
+}
+
+test "no options runs in the current folder" {
+    assert parse_args([]) == Parsed.Run { args: Args {} }
+    assert Args {}.path == "."
+}
+
+test "a plain word is the path" {
+    assert parse_args(["/tmp/d"]) == Parsed.Run { args: Args { path: "/tmp/d" } }
+}
+
+test "each value option also takes the next word" {
+    let got = parse_args(["--selectfile", "a file.txt", "--choosefile", "-rf", "--choosedir", "50%", "--cmd", "cd /x"])
+    let want = Args { selectfile: "a file.txt", choosefile: "-rf", choosedir: "50%", cmds: ["cd /x"] }
+    assert got == Parsed.Run { args: want }
+}
+
+test "each value option works with = and --cmd repeats" {
+    let got = parse_args(["--selectfile=a.txt", "--choosefile=b%c.txt", "--choosedir=d.txt", "--cmd=set show_hidden true", "--cmd=quit"])
+    let want = Args { selectfile: "a.txt", choosefile: "b%c.txt", choosedir: "d.txt", cmds: ["set show_hidden true", "quit"] }
+    assert got == Parsed.Run { args: want }
+}
+
+test "boolean options combine" {
+    let got = parse_args(["--gui", "--check-config", "--list", "--json"])
+    assert got == Parsed.Run { args: Args { gui: true, check_config: true, list: true, json: true } }
+}
+
+test "-- ends options, so a path may start with a dash" {
+    assert parse_args(["--", "--weird dir"]) == Parsed.Run { args: Args { path: "--weird dir" } }
+    assert parse_args(["--", "--help"]) == Parsed.Run { args: Args { path: "--help" } }
+}
+
+test "an unknown option is refused on one line that says how to fix it" {
+    let got = parse_args(["--nope"])
+    if got is .Bad { text } {
+        assert text == "unknown option '--nope'; try 'banger --help'"
+        assert !text.contains("\n")
+    } else {
+        assert false
+    }
+}
+
+test "a hostile option cannot put escape codes in the error" {
+    let got = parse_args(["--\x1b[31mred"])
+    if got is .Bad { text } {
+        assert !text.contains("\x1b")
+        assert !text.contains("\n")
+        assert text.contains("--[31mred")
+    } else {
+        assert false
+    }
+}
+
+test "a value option with no value is refused" {
+    let got = parse_args(["--selectfile"])
+    if got is .Bad { text } {
+        assert text == "option '--selectfile' needs a value; try 'banger --selectfile=FILE'"
+        assert !text.contains("\n")
+    } else {
+        assert false
+    }
+}
+
+test "a value option with an empty value is refused" {
+    let got = parse_args(["--cmd="])
+    if got is .Bad { text } {
+        assert text == "option '--cmd' needs a non-empty value; try 'banger --cmd=COMMAND'"
+    } else {
+        assert false
+    }
+}
+
+test "a second path is refused" {
+    let got = parse_args(["/a", "/b"])
+    if got is .Bad { text } {
+        assert text == "only one PATH is allowed; '/b' is extra; try 'banger --help'"
+        assert !text.contains("\n")
+    } else {
+        assert false
+    }
+}
+
+test "--json needs --list or --check-config" {
+    let got = parse_args(["--json"])
+    if got is .Bad { text } {
+        assert text == "'--json' needs '--list' or '--check-config'; try 'banger --list --json'"
+        assert !text.contains("\n")
+    } else {
+        assert false
+    }
+    assert parse_args(["--check-config", "--json"]) == Parsed.Run { args: Args { check_config: true, json: true } }
+    assert parse_args(["--json", "--list"]) == Parsed.Run { args: Args { list: true, json: true } }
+}
+
+test "--help prints usage with every option and still reads no folder" {
+    let got = parse_args(["--help"])
+    if got is .Print { text } {
+        assert text.starts_with("usage: banger")
+        for f in ["PATH", "--selectfile", "--choosefile", "--choosedir", "--cmd", "--gui", "--check-config", "--list", "--json", "--help", "--version", "--"] {
+            assert text.contains(f)
+        }
+    } else {
+        assert false
+    }
+}
+
+test "--version prints the program name and version" {
+    if parse_args(["--version"]) is .Print { text } {
+        assert text == "banger 0.1.0\n"
+    } else {
+        assert false
+    }
+}
+
+test "list_text shows one clean name a line" {
+    let es: Vec<bangercore.Entry> = [
+        cli_test_entry("a b"),
+        cli_test_entry("q\"uote"),
+        cli_test_entry("%s"),
+        cli_test_entry("-rf"),
+        cli_test_entry("line\ntwo"),
+        cli_test_entry("tab\there"),
+        cli_test_entry("esc\x1b[31m"),
+        cli_test_entry("wé✂"),
+    ]
+    assert list_text(es) == "a b\nq\"uote\n%s\n-rf\nlinetwo\ntabhere\nesc[31m\nwé✂"
+}
+
+test "list_text drops DEL and C1 controls too" {
+    let del = "d"; del.push("\x7f"); del.push("x")
+    let c1 = "c1"
+    std.text.push_char(mut c1, std.text.Char(155u32))
+    c1.push("x")
+    assert list_text([cli_test_entry(del), cli_test_entry(c1)].to_vec()) == "dx\nc1x"
+}
+
+test "an empty listing is empty text" {
+    assert list_text([]) == ""
+}
+
+test "list_json escapes quotes, backslashes, newlines, DEL and ESC" {
+    let e = bangercore.Entry {
+        name: "a\"b\\c\nd\x7f"
+        kind: .Dir
+        size: 0u64
+        mtime_ns: 0
+        ctime_ns: 0
+        mode: 493u16
+        hidden: true
+    }
+    let want = "[{\"name\":\"a\\\"b\\\\c\\u000ad\\u007f\",\"kind\":\"dir\",\"size\":0,\"mtime_ns\":0,\"ctime_ns\":0,\"mode\":493,\"hidden\":true}]"
+    assert list_json([e].to_vec()) == want
+}
+
+test "list_json is an empty array and keeps kind names" {
+    assert list_json([]) == "[]"
+    let got = list_json([cli_test_entry("a"), cli_test_dir("b")].to_vec())
+    let first = "[{\"name\":\"a\",\"kind\":\"file\",\"size\":0,\"mtime_ns\":0,\"ctime_ns\":0,\"mode\":0,\"hidden\":false},"
+    assert got.starts_with(first)
+    assert got.ends_with("{\"name\":\"b\",\"kind\":\"dir\",\"size\":0,\"mtime_ns\":0,\"ctime_ns\":0,\"mode\":0,\"hidden\":false}]")
+}
+
+test "list_json escapes C1 controls as four lowercase hex digits" {
+    let name = "a"
+    std.text.push_char(mut name, std.text.Char(155u32))
+    name.push("b")
+    let e = bangercore.Entry { name: name, kind: .File }
+    let got = list_json([e].to_vec())
+    assert got.contains("\\u009b")
+    assert got.starts_with("[{\"name\":\"a\\u009bb\"")
+}
+
+test "config_report text lists counts and unsupported lines" {
+    assert config_report(cli_test_config(), false) == "binds: 2\nunsupported: 1\n/c:1: eval os.system('x')"
+    assert config_report(cli_test_empty_config(), false) == "binds: 0\nunsupported: 0"
+}
+
+test "config_report JSON carries every bind and unsupported line" {
+    let want = "{\"binds\":[{\"context\":\"browser\",\"chord\":\"q\",\"command\":\"quit\"},{\"context\":\"pager\",\"chord\":\"Q\",\"command\":\"close \\\"now\\\"\"}],\"unsupported\":[\"/c:1: eval os.system('x')\"]}"
+    assert config_report(cli_test_config(), true) == want
+    assert config_report(cli_test_empty_config(), true) == "{\"binds\":[],\"unsupported\":[]}"
+}
+
+test "text reports drop escape codes from config lines" {
+    let cfg = cli_test_empty_config()
+    cfg.unsupported = ["/c:2: eval \x1b[31mred\nx"]
+    assert config_report(cfg, false) == "binds: 0\nunsupported: 1\n/c:2: eval [31mredx"
+}

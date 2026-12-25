@@ -1,0 +1,246 @@
+/// Parsed command line for `banger`, plus the `--list` and `--check-config` reports.
+namespace banger
+
+/// Everything the command line can say. Empty strings mean "not given".
+@derive(Eq, Show)
+pub struct Args {
+    /// Folder to open. A plain word, or `.` when none is given.
+    path: str = "."
+    /// Write the selected file path here when `banger` quits (`--selectfile`).
+    selectfile: str = ""
+    /// Write the chosen file path here on quit (`--choosefile`).
+    choosefile: str = ""
+    /// Write the current folder here on quit (`--choosedir`).
+    choosedir: str = ""
+    /// Ranger commands to run after start, in order (`--cmd`, repeatable).
+    cmds: Vec<str> = []
+    gui: bool = false
+    check_config: bool = false
+    list: bool = false
+    json: bool = false
+}
+
+/// What the program should do with its arguments.
+@derive(Eq, Show)
+pub enum Parsed {
+    Run { args: Args }
+    /// Text to print and stop: `--help` or `--version`.
+    Print { text: str }
+    /// One line saying what is wrong and how to fix it. Never holds a newline.
+    Bad { text: str }
+}
+
+const cli_help: str = "usage: banger [OPTIONS] [PATH]\n\n  PATH                 folder to open (default: .)\n  --selectfile=FILE    write the selected file path to FILE on quit\n  --choosefile=FILE    write the chosen file path to FILE on quit\n  --choosedir=FILE     write the current folder to FILE on quit\n  --cmd=COMMAND        run a ranger command at start (repeatable)\n  --gui                open the window instead of the terminal\n  --check-config       report binds and list lines that cannot run\n  --list               print the folder listing\n  --json               machine-readable output (needs --list or --check-config)\n  --help               show this help and stop\n  --version            show the version and stop\n  --                   end options, so PATH may start with a dash\n"
+
+const cli_version: str = "banger 0.1.0\n"
+
+/// Parses the words after the program name. `--help` and `--version` win as soon as they appear.
+pub fn parse_args(argv: Vec<str>) -> Parsed {
+    let args = Args {}
+    let i = 0
+    let options = true
+    let have_path = false
+    while i < argv.len() {
+        let a = argv[i].clone()
+        if options && a == "--" {
+            options = false
+        } else if options && a == "--help" {
+            return .Print { text: "$cli_help" }
+        } else if options && a == "--version" {
+            return .Print { text: "$cli_version" }
+        } else if options && a == "--gui" {
+            args.gui = true
+        } else if options && a == "--check-config" {
+            args.check_config = true
+        } else if options && a == "--list" {
+            args.list = true
+        } else if options && a == "--json" {
+            args.json = true
+        } else if options && cli_value_option(a) != 0u8 {
+            let which = cli_value_option(a)
+            let name = cli_value_name(which)
+            let hint = cli_value_hint(which)
+            let eq = a.find("=") ?? a.len()
+            // `--name=VALUE` gives the value after the first `=`; otherwise it is the next word,
+            // even when that word starts with a dash.
+            let value = if eq < a.len() {
+                a[(eq + 1u64)..a.len()].clone()
+            } else {
+                if i + 1u64 >= argv.len() {
+                    return .Bad { text: "option '$name' needs a value; try 'banger $name=$hint'" }
+                }
+                let next = argv[i + 1u64].clone()
+                i += 1u64
+                next
+            }
+            if value.is_empty() {
+                return .Bad { text: "option '$name' needs a non-empty value; try 'banger $name=$hint'" }
+            }
+            if which == 1u8 { args.selectfile = value }
+            else if which == 2u8 { args.choosefile = value }
+            else if which == 3u8 { args.choosedir = value }
+            else { args.cmds.push(value) }
+        } else if options && a.starts_with("-") {
+            return .Bad { text: "unknown option '${cli_clean_name(a)}'; try 'banger --help'" }
+        } else {
+            if have_path {
+                return .Bad { text: "only one PATH is allowed; '${cli_clean_name(a)}' is extra; try 'banger --help'" }
+            }
+            args.path = a
+            have_path = true
+        }
+        i += 1u64
+    }
+    if args.json && !args.list && !args.check_config {
+        return .Bad { text: "'--json' needs '--list' or '--check-config'; try 'banger --list --json'" }
+    }
+    .Run { args: args }
+}
+
+/// 1 `--selectfile`, 2 `--choosefile`, 3 `--choosedir`, 4 `--cmd`; 0 when `a` is not a value option.
+fn cli_value_option(a: str) -> u8 {
+    if a == "--selectfile" || a.starts_with("--selectfile=") {
+        1u8
+    } else if a == "--choosefile" || a.starts_with("--choosefile=") {
+        2u8
+    } else if a == "--choosedir" || a.starts_with("--choosedir=") {
+        3u8
+    } else if a == "--cmd" || a.starts_with("--cmd=") {
+        4u8
+    } else {
+        0u8
+    }
+}
+
+fn cli_value_name(which: u8) -> str {
+    if which == 1u8 { "--selectfile" }
+    else if which == 2u8 { "--choosefile" }
+    else if which == 3u8 { "--choosedir" }
+    else { "--cmd" }
+}
+
+fn cli_value_hint(which: u8) -> str {
+    if which == 4u8 { "COMMAND" } else { "FILE" }
+}
+
+/// Drops control characters (C0, DEL and C1), so a hostile name cannot draw on the terminal.
+fn cli_clean_name(name: str) -> str {
+    let out = ""
+    for c in std.text.chars(name) {
+        let cp = c.to_u64()
+        if cp >= 32u64 && cp != 127u64 && (cp < 128u64 || cp > 159u64) {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// Quotes `s` as one JSON string. Control characters become `\uXXXX`; quotes and slashes are escaped.
+fn cli_json_string(s: str) -> str {
+    let out = "\""
+    for c in std.text.chars(s) {
+        let cp = c.to_u64()
+        if cp == 34u64 {
+            out.push("\\\"")
+        } else if cp == 92u64 {
+            out.push("\\\\")
+        } else if cp < 32u64 || cp == 127u64 || (cp >= 128u64 && cp <= 159u64) {
+            out.push("\\u")
+            std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower(cp >> 12u64).to_u32()))
+            std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower(cp >> 8u64).to_u32()))
+            std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower(cp >> 4u64).to_u32()))
+            std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower(cp).to_u32()))
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+fn cli_kind_name(k: bangercore.Kind) -> str {
+    if k is .File { return "file" }
+    if k is .Dir { return "dir" }
+    if k is .LinkFile { return "link_file" }
+    if k is .LinkDir { return "link_dir" }
+    if k is .LinkBroken { return "link_broken" }
+    "other"
+}
+
+fn cli_context_name(c: bangercore.Context) -> str {
+    if c is .Browser { return "browser" }
+    if c is .Console { return "console" }
+    if c is .Pager { return "pager" }
+    "taskview"
+}
+
+/// One JSON object a row, in a single-line array. There is no trailing newline.
+pub fn list_json(es: Vec<bangercore.Entry>) -> str {
+    let out = "["
+    for i in 0..es.len() {
+        if i > 0u64 { out.push(",") }
+        let e = es[i]
+        out.push("{\"name\":")
+        out.push(cli_json_string(e.name))
+        out.push(",\"kind\":")
+        out.push(cli_json_string(cli_kind_name(e.kind)))
+        out.push(",\"size\":")
+        std.text.push_u64(mut out, e.size)
+        out.push(",\"mtime_ns\":")
+        std.text.push_i64(mut out, e.mtime_ns)
+        out.push(",\"ctime_ns\":")
+        std.text.push_i64(mut out, e.ctime_ns)
+        out.push(",\"mode\":")
+        std.text.push_u64(mut out, e.mode.to_u64())
+        out.push(",\"hidden\":")
+        out.push(if e.hidden { "true" } else { "false" })
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+/// One name a line. Control characters are dropped, so one hostile name cannot become two lines.
+/// There is no trailing newline; the caller prints one.
+pub fn list_text(es: Vec<bangercore.Entry>) -> str {
+    let out = ""
+    for e in es {
+        if !out.is_empty() { out.push("\n") }
+        out.push(cli_clean_name(e.name))
+    }
+    out
+}
+
+/// Binds and the config lines that cannot run, as text or as one-line JSON. No trailing newline.
+pub fn config_report(c: bangercore.Config, json: bool) -> str {
+    if json {
+        let out = "{\"binds\":["
+        for i in 0..c.binds.len() {
+            if i > 0u64 { out.push(",") }
+            let b = c.binds[i]
+            out.push("{\"context\":")
+            out.push(cli_json_string(cli_context_name(b.context)))
+            out.push(",\"chord\":")
+            out.push(cli_json_string(b.chord))
+            out.push(",\"command\":")
+            out.push(cli_json_string(b.command))
+            out.push("}")
+        }
+        out.push("],\"unsupported\":[")
+        for i in 0..c.unsupported.len() {
+            if i > 0u64 { out.push(",") }
+            out.push(cli_json_string(c.unsupported[i]))
+        }
+        out.push("]}")
+        out
+    } else {
+        let n = c.binds.len()
+        let m = c.unsupported.len()
+        let out = "binds: $n\nunsupported: $m"
+        for u in c.unsupported {
+            out.push("\n")
+            out.push(cli_clean_name(u))
+        }
+        out
+    }
+}

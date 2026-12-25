@@ -1,7 +1,438 @@
-/// `banger`: a fast terminal file manager that uses your ranger config.
+/// `banger`: the terminal app. The loop lives here; `app.blood` holds the decisions.
 namespace banger
 
+const app_clear_images: str = "\x1b_Ga=d,d=A,q=2\x1b\\"
+
+/// A child that needs the terminal back: the session closes its host first, runs it, reopens.
+enum app_Child {
+    Shell { line: str }
+    Editor { path: str }
+    Xdg { path: str }
+    OpenAll { paths: Vec<str> }
+}
+
+/// How one session ended: the exit code, and a child to run before the next session.
+struct app_SessionEnd { code: i32, child: Option<app_Child> }
+
+fn app_print(text: str) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text).view_of()) ?? false
+}
+
+fn app_print_err(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn app_env(name: str, fallback: str) -> str needs { std.sys.Env } {
+    try { std.os.env(name)? } catch { std.NotFound { .. } => fallback.clone() }
+}
+
+fn app_home() -> str needs { std.sys.Env } {
+    let home = app_env("HOME", "/")
+    if home.is_empty() { return "/" }
+    home
+}
+
+/// The editor: `$EDITOR`, then `$VISUAL`, then `vi`.
+fn app_editor() -> str needs { std.sys.Env } {
+    let ed = app_env("EDITOR", "")
+    if !ed.is_empty() { return ed }
+    let vis = app_env("VISUAL", "")
+    if !vis.is_empty() { return vis }
+    "vi"
+}
+
+/// Kitty is the only terminal that is sent image bytes; tmux drops them, so text shows instead.
+fn app_images_available() -> bool needs { std.sys.Env } {
+    if !app_env("TMUX", "").is_empty() { return false }
+    !app_env("KITTY_WINDOW_ID", "").is_empty()
+}
+
+fn app_resolve(path: str) -> str needs { std.sys.Fs } {
+    try { std.path.resolve(path.clone())? } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+fn app_load_config(path: str, home: str) -> bangercore.Config needs { std.sys.Fs } {
+    let empty = bangercore.Config { settings: Map.new<str, str>(), aliases: Map.new<str, str>(), binds: [], unsupported: [] }
+    try { bangercore.load_config(path.clone(), home)? } catch { std.sys.IoError { .. } => move empty }
+}
+
+fn app_quiet(_p: bangercore.Progress) {}
+
+fn app_is_text(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path.clone())
+    let exts = [".txt", ".md", ".markdown", ".rst", ".py", ".rs", ".c", ".h", ".cpp", ".hpp", ".go", ".lua", ".sh", ".fish", ".zsh", ".bash", ".json", ".toml", ".yaml", ".yml", ".ini", ".conf", ".cfg", ".log", ".csv", ".tex", ".nix", ".js", ".ts", ".jsx", ".tsx", ".css", ".html", ".xml", ".sql", ".java", ".kt", ".rb", ".php", ".swift", ".zig", ".blood", ".desktop", ".rules", ".mk"]
+    for e in exts {
+        if lower.ends_with(e) { return true }
+    }
+    false
+}
+
+/// Runs a child with the caller's terminal streams, after the host is closed.
+fn app_spawn(move cmd: std.sys.Command) needs { std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Inherit
+        stdout: std.sys.Stream.Inherit
+        stderr: std.sys.Stream.Inherit
+        own_group: false
+        reset_sigpipe: false
+    }
+    let started = try { Option.Some<std.sys.IoChild>(std.sys.spawn_io(cmd, opts)?) } catch { std.sys.IoError { .. } => Option<std.sys.IoChild>.None }
+    match started {
+        .Some(child) => {
+            let _ = try { Option.Some<std.sys.Output>(std.sys.IoChild.close(move child)?) } catch { std.sys.IoError { .. } => Option<std.sys.Output>.None }
+        },
+        .None => {}
+    }
+}
+
+fn app_spawn_program(program: str, paths: Vec<str>) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for p in paths { std.sys.arg(mut cmd, p.clone()) }
+    app_spawn(move cmd)
+}
+
+fn app_run_child(move c: app_Child) needs { std.sys.Env, std.sys.Process } {
+    match c {
+        .Shell { line } => {
+            let cmd = std.sys.shell_command(line)
+            app_spawn(move cmd)
+        },
+        .Editor { path } => app_spawn_program(app_editor(), [path]),
+        .Xdg { path } => app_spawn_program("xdg-open", [path]),
+        .OpenAll { paths } => {
+            for p in paths {
+                if app_is_text(p.clone()) {
+                    app_spawn_program(app_editor(), [p.clone()])
+                } else {
+                    app_spawn_program("xdg-open", [p.clone()])
+                }
+            }
+        },
+    }
+}
+
+/// Runs one file operation, then reloads the folder and puts the cursor on what it created.
+fn app_run_op(mut a: App, op: bangercore.Op) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let src = std.tasks.CancelSource.new()
+    let tok = std.tasks.CancelSource.token(src)
+    let made = try { Option.Some<Vec<str>>(bangercore.run_op(op, tok, app_quiet)?) } catch { std.sys.IoError { .. } => Option<Vec<str>>.None }
+    std.tasks.CancelSource.close(move src)
+    match made {
+        .Some(paths) => app_after_op(mut a, paths),
+        .None => {
+            a.message = "operation failed"
+            a.bad = true
+            a.dirty = true
+        },
+    }
+}
+
+fn app_source(mut a: App, path: str) needs { std.sys.Fs } {
+    let loaded = try { Option.Some<bangercore.Config>(bangercore.load_config(path.clone(), a.home.clone())?) } catch { std.sys.IoError { .. } => Option<bangercore.Config>.None }
+    match loaded {
+        .Some(cfg) => app_reload(mut a, move cfg),
+        .None => {
+            a.message = "cannot read ${path}"
+            a.bad = true
+            a.dirty = true
+        },
+    }
+}
+
+fn app_run_effects(mut a: App, effects: Vec<bangercore.Effect>, l: bangercore.Loader) -> Option<app_Child> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let child: Option<app_Child> = .None
+    for e in effects {
+        match app_effect(mut a, e.clone()) {
+            .Some(x) => {
+                match x {
+                    .Run { op } => app_run_op(mut a, op),
+                    .Source { path } => app_source(mut a, path),
+                    .Shell { line, .. } => {
+                        let c: app_Child = .Shell { line: line.clone() }
+                        child = .Some(c)
+                    },
+                    .Open { paths, .. } => {
+                        let c: app_Child = .OpenAll { paths: paths.clone() }
+                        child = .Some(c)
+                    },
+                    _ => {},
+                }
+            },
+            .None => {},
+        }
+        if child is .Some(_) { break }
+    }
+    child
+}
+
+/// The chrome line above the status: who we are, the console, hints and the message.
+fn app_chrome(a: App) -> Chrome {
+    let console: Option<bangercore.Console> = match a.console {
+        .Some(c) => .Some(c.clone()),
+        .None => .None,
+    }
+    let hints = bangercore.KeyMap.hints(a.keys, a.buf)
+    Chrome {
+        user: a.user.clone()
+        host: a.host.clone()
+        console: move console
+        hints: move hints
+        message: a.message.clone()
+        bad: a.bad
+        progress: Option.None,
+    }
+}
+
+/// Asks the loader for every folder and preview the browser now needs.
+fn app_pump(mut a: App, mut l: bangercore.Loader, cols: u16, rows: u16) {
+    match app_next_reload(mut a) {
+        .Some(p) => bangercore.Loader.load_dir(mut l, p, a.browser.options),
+        .None => {}
+    }
+    for p in app_folders(a) {
+        bangercore.Loader.load_dir(mut l, p.clone(), a.browser.options)
+    }
+    match app_next_request(mut a, cols, rows) {
+        .Some(pair) => {
+            let (path, dir, near) = pair
+            if dir {
+                bangercore.Loader.load_dir(mut l, path, a.browser.options)
+            } else {
+                let id = bangercore.Loader.request(mut l, path, cols, rows, near)
+                app_preview_id(mut a, id)
+            }
+        }
+        .None => {}
+    }
+}
+
+/// Draws the image preview into the area `view.blood` leaves blank, then writes its bytes.
+fn app_paint_images(a: App, mut h: terminal.Host, mut rt: tui.Runtime<Msg>, mut ring: ImageRing, mut img: std.bytes.Bytes, shown: u32) -> (bool, u32) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let next_shown = shown
+    match a.preview {
+        .Image { png, width, height } => {
+            let area = preview_area(rt.cols, rt.rows)
+            if area.w > 0u16 && area.h > 0u16 {
+                let id = ImageRing.ensure(mut ring, mut img, png.clone())
+                if id != shown {
+                    if shown != 0u32 { hide(mut img, shown) }
+                    let (c, r) = fit(width, height, area.w, area.h, 8u16, 16u16)
+                    show(mut img, id, area.x, area.y, c, r)
+                    next_shown = id
+                }
+            }
+        },
+        _ => {
+            if shown != 0u32 {
+                hide(mut img, shown)
+                next_shown = 0u32
+            }
+        },
+    }
+    let ok = true
+    if img.len() > 0u64 {
+        ok = h.write(img.view_of())
+        img.clear()
+    }
+    (ok, next_shown)
+}
+
+/// One terminal session. It closes its host on every exit, including a child request.
+fn app_session(mut a: App, mut l: bangercore.Loader) -> app_SessionEnd needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    std.os.Libc, std.os.ExitCleanup,
+} {
+    let config = tui.RunConfig { title: "banger" }
+    let h = tui.open_host(config)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        app_print_err("banger: needs a terminal on standard input and output")
+        return app_SessionEnd { code: 2i32, child: .None }
+    }
+    let ws = h.size()
+    let mut_cols = ws.ws_col
+    let mut_rows = ws.ws_row
+    let rt = tui.Runtime.new<Msg>(mut_cols, mut_rows, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    rt.set_theme(tui.Theme {})
+    let page = if mut_rows >= 3u16 { (mut_rows - 2u16).to_u64() } else { 1u64 }
+    app_page(mut a, page)
+    a.dirty = true
+    let wake = terminal.WakeChannel.open()
+    let scratch: [u8; 4096] = [0; 4096]
+    let events: Vec<terminal.Event> = Vec.with_capacity(64u64)
+    let ring = ImageRing.new()
+    let img = std.bytes.Bytes.with_capacity(256u64)
+    let shown = 0u32
+    let code = 0i32
+    let child: Option<app_Child> = .None
+    let quit = false
+    while !quit && h.is_tty() {
+        let results = bangercore.Loader.poll(mut l)
+        for r in results { app_loaded(mut a, r.clone()) }
+        app_pump(mut a, mut l, mut_cols, mut_rows)
+        if a.dirty {
+            a.dirty = false
+            rt.mark_dirty()
+        }
+        if rt.is_dirty() {
+            let now = h.now()
+            let chrome = app_chrome(a)
+            rt.paint_with_canvas(now, { mut v => draw(a.browser, a.preview, chrome, mut v) }, { _, _, mut _ => () })
+            let _ = rt.commit()
+            if !rt.flush(mut h) {
+                code = 1i32
+                break
+            }
+            let (ok, next_shown) = app_paint_images(a, mut h, mut rt, mut ring, mut img, shown)
+            shown = next_shown
+            if !ok {
+                code = 1i32
+                break
+            }
+        }
+        let now = h.now()
+        let ready = rt.poll_host(mut h, wake, now + 20_000_000u64, mut scratch)
+        if ready < 0 {
+            code = 1i32
+            break
+        }
+        if rt.cols != mut_cols || rt.rows != mut_rows {
+            mut_cols = rt.cols
+            mut_rows = rt.rows
+            let p2 = if mut_rows >= 3u16 { (mut_rows - 2u16).to_u64() } else { 1u64 }
+            app_page(mut a, p2)
+        }
+        events.clear()
+        rt.step_bytes(b"", h.now(), mut events)
+        for ev in events.view_of() {
+            if ev is terminal.Event.Key { code: key_code, mods, kind, .. } {
+                if kind != terminal.KEY_RELEASE {
+                    let effects = app_key(mut a, bangercore.Key { code: key_code, mods: mods })
+                    match app_run_effects(mut a, effects, l) {
+                        .Some(c) => {
+                            child = .Some(c)
+                        },
+                        .None => {},
+                    }
+                    if a.quit || child is .Some(_) { break }
+                }
+            }
+        }
+        if a.quit || child is .Some(_) { break }
+    }
+    // A session's images do not outlive it; Kitty must clear them before the terminal is restored.
+    let clear = std.bytes.of_str(app_clear_images)
+    let _ = h.write(clear.view_of())
+    let hc = terminal.Host.close(move h)
+    terminal.WakeChannel.close(move wake)
+    let final_code = if hc != 0i32 { hc } else { code }
+    app_SessionEnd { code: final_code, child: child }
+}
+
+/// Opens a fresh host and runtime for each session, so `$EDITOR` and shells own the terminal.
+fn app_sessions(mut a: App, mut l: bangercore.Loader) -> i32 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    std.os.Libc, std.os.ExitCleanup,
+} {
+    loop {
+        let end = app_session(mut a, mut l)
+        match end.child {
+            .None => return end.code,
+            .Some(c) => app_run_child(move c),
+        }
+        if a.quit { return end.code }
+    }
+}
+
+fn app_run_gui(args: Args) -> u8 needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command("banger-gui")
+    std.sys.arg(mut cmd, args.path.clone())
+    if !args.selectfile.is_empty() { std.sys.arg(mut cmd, "--selectfile=${args.selectfile}") }
+    if !args.choosefile.is_empty() { std.sys.arg(mut cmd, "--choosefile=${args.choosefile}") }
+    if !args.choosedir.is_empty() { std.sys.arg(mut cmd, "--choosedir=${args.choosedir}") }
+    for c in args.cmds { std.sys.arg(mut cmd, "--cmd=${c}") }
+    app_spawn(move cmd)
+    0u8
+}
+
+fn app_list(args: Args, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let path = app_resolve(args.path)
+    let es = try { Option.Some<Vec<bangercore.Entry>>(bangercore.list_dir(path.clone(), bangercore.ListOptions {})?) } catch { std.sys.IoError { .. } => Option<Vec<bangercore.Entry>>.None }
+    match es {
+        .Some(entries) => {
+            let text = if args.json { list_json(entries) } else { list_text(entries) }
+            app_print("${text}\n")
+            0u8
+        },
+        .None => {
+            app_print_err("banger: cannot list ${path}")
+            2u8
+        },
+    }
+}
+
+fn app_check_config(args: Args, rc: str, home: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cfg = app_load_config(rc, home)
+    let text = config_report(cfg, args.json)
+    app_print("${text}\n")
+    0u8
+}
+
+fn app_run(move args: Args) -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+    std.os.Libc, std.os.ExitCleanup,
+} {
+    let home = app_home()
+    let confdir = std.path.join(home.clone(), ".config/ranger")
+    let rc = std.path.join(confdir.clone(), "rc.conf")
+    if args.gui { return app_run_gui(args) }
+    if args.list { return app_list(args, home) }
+    if args.check_config { return app_check_config(args, rc, home) }
+    let cfg = app_load_config(rc, home)
+    let path = app_resolve(args.path)
+    let a = App.new(path, bangercore.ListOptions {}, move cfg, home.clone(), confdir.clone(), app_editor())
+    a.user = app_env("USER", "")
+    a.host = app_env("HOSTNAME", "")
+    a.images = app_images_available()
+    a.page = 1u64
+    let cache = std.path.join(home.clone(), ".local/share/banger/thumbs")
+    let l = bangercore.Loader.new(cache)
+    let closer = bangercore.Loader.share(l)
+    let code = scope {
+        let t1 = fork { bangercore.Loader.work(bangercore.Loader.share(l)) }
+        let t2 = fork { bangercore.Loader.work(bangercore.Loader.share(l)) }
+        let session_code = app_sessions(mut a, mut l)
+        bangercore.Loader.close(move closer)
+        let _ = std.tasks.Task.join_ok(move t1)
+        let _ = std.tasks.Task.join_ok(move t2)
+        session_code
+    }
+    bangercore.Loader.close(move l)
+    if code < 0i32 || code > 255i32 { return 1u8 }
+    code.to_u8()
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } { std.sys.Stdio.eprintln("banger: not built yet") }
-    1
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys,
+        std.os.Libc, std.os.ExitCleanup,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        let argv = std.os.args()
+        match parse_args(argv) {
+            .Print { text } => {
+                app_print(text)
+                0u8
+            },
+            .Bad { text } => {
+                app_print_err("banger: ${text}")
+                2u8
+            },
+            .Run { args } => app_run(move args),
+        }
+    }
 }

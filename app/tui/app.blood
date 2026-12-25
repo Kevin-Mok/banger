@@ -1,0 +1,543 @@
+/// The terminal app's state and decisions. It never reads the terminal or the disk.
+namespace banger
+
+/// Everything the app knows. `main.blood` owns the host, the loader, the tasks and the effects.
+pub struct App {
+    pub browser: bangercore.Browser
+    pub preview: bangercore.Preview = .Empty
+    /// The number of the newest preview request. An older answer is dropped in `app_loaded`.
+    pub preview_id: u64 = 0
+    pub config: bangercore.Config
+    pub home: str
+    pub confdir: str
+    pub editor: str
+    /// The title line's `user@host`, filled by `main` from the environment.
+    pub user: str = ""
+    pub host: str = ""
+    pub message: str = ""
+    pub bad: bool = false
+    pub console: Option<bangercore.Console> = .None
+    /// A `Confirm` effect waits here until the user answers y/N.
+    pub pending: Option<bangercore.Op> = .None
+    pub question: str = ""
+    pub keys: bangercore.KeyMap
+    pub console_keys: bangercore.KeyMap
+    pub buf: bangercore.KeyBuffer = .{}
+    pub console_buf: bangercore.KeyBuffer = .{}
+    /// The key captured by `<any>`, for the `%any` macro.
+    pub any: str = ""
+    /// Settings the app keeps because `dispatch` does not. `NAME!` toggles one of these.
+    pub settings: Map<str, str> = Map.new()
+    /// Visible body rows, for half and full page moves.
+    pub page: u64 = 1u64
+    /// Whether Kitty can show images. In tmux and other terminals the preview is text.
+    pub images: bool = true
+    pub dirty: bool = true
+    pub quit: bool = false
+    /// Set by `app_after_op`, used by the next loaded column for the open folder.
+    pub focus_after: Option<str> = .None
+    /// The path of the newest preview request, and whether it is a folder.
+    pub requested: str = ""
+    pub request_dir: bool = false
+    /// `path|cols|rows`, so the same preview is not requested twice.
+    pub request_key: str = ""
+    /// A folder `dispatch` asked to reload (`set sort`, `reload_cwd`).
+    pub reload: Option<str> = .None
+}
+
+/// Parses one chord; a malformed bind is skipped, the way `--check-config` reports it.
+fn app_chord(text: str) -> Vec<bangercore.Key> {
+    try { bangercore.parse_chord(text)? } catch { std.Malformed { .. } => Vec.new<bangercore.Key>() }
+}
+
+/// Builds the keys from the live binds: one `KeyMap` per context, in file order.
+fn app_keys_from(binds: [bangercore.Bind], ctx: bangercore.Context) -> bangercore.KeyMap {
+    let m = bangercore.KeyMap.new()
+    for b in binds {
+        if b.context != ctx { continue }
+        let ks = app_chord(b.chord.clone())
+        if ks.is_empty() { continue }
+        if b.command.is_empty() {
+            bangercore.KeyMap.unbind(mut m, ks.view_of())
+        } else {
+            bangercore.KeyMap.bind(mut m, ks.view_of(), b.command.clone())
+        }
+    }
+    m
+}
+
+/// The starting state. `o` is the user's listing options; `cfg` already holds every bind.
+pub fn App.new(path: str, o: bangercore.ListOptions, move cfg: bangercore.Config, home: str, confdir: str, editor: str) -> App {
+    let opts = bangercore.ListOptions {
+        sort: o.sort
+        reverse: o.reverse
+        dirs_first: o.dirs_first
+        ignore_case: o.ignore_case
+        show_hidden: o.show_hidden
+        hidden_re: o.hidden_re.clone()
+        filter: o.filter.clone()
+    }
+    let keys = app_keys_from(cfg.binds.view_of(), .Browser)
+    let console_keys = app_keys_from(cfg.binds.view_of(), .Console)
+    App {
+        browser: bangercore.Browser.new(path, move opts)
+        config: move cfg
+        home: home.clone()
+        confdir: confdir.clone()
+        editor: editor.clone()
+        keys: move keys
+        console_keys: move console_keys
+        buf: bangercore.KeyBuffer {}
+        console_buf: bangercore.KeyBuffer {}
+    }
+}
+
+/// Replaces the config after `source`, keeping the browser as it is.
+pub fn app_reload(mut a: App, move cfg: bangercore.Config) {
+    a.keys = app_keys_from(cfg.binds.view_of(), .Browser)
+    a.console_keys = app_keys_from(cfg.binds.view_of(), .Console)
+    a.config = move cfg
+    a.dirty = true
+}
+
+/// Whether Kitty may be sent image bytes. `main` clears it in tmux and elsewhere.
+pub fn app_show_images(mut a: App, images: bool) {
+    a.images = images
+    a.dirty = true
+}
+
+/// Sets the visible row count used for page moves.
+pub fn app_page(mut a: App, page: u64) {
+    a.page = if page == 0u64 { 1u64 } else { page }
+}
+
+/// Stores a newly requested preview's number. Answers for older numbers are dropped.
+pub fn app_preview_id(mut a: App, id: u64) {
+    a.preview_id = id
+}
+
+/// The path under the cursor and whether it is a folder.
+pub fn app_target(a: App) -> Option<(str, bool)> {
+    match a.browser.selected() {
+        .Some(e) => .Some((std.path.join(a.browser.here(), e.name.clone()), e.is_dir())),
+        .None => .None,
+    }
+}
+
+fn app_selected_path(a: App) -> str {
+    match a.browser.selected() {
+        .Some(e) => std.path.join(a.browser.here(), e.name.clone()),
+        .None => "",
+    }
+}
+
+fn app_column_loaded(a: App, path: str) -> bool {
+    match a.browser.columns.get_view(path) {
+        .Some(c) => c.loaded,
+        .None => false,
+    }
+}
+
+/// The folders to ask the loader for: the open one, its parent, and the folder under the cursor.
+pub fn app_folders(a: App) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let here = a.browser.here()
+    if !app_column_loaded(a, here.clone()) { out.push(here.clone()) }
+    match try std.path.parent(here.clone()) {
+        .Ok(p) => {
+            if !app_column_loaded(a, p.clone()) { out.push(p) }
+        }
+        .Err(_) => {}
+    }
+    match app_target(a) {
+        .Some((p, true)) => {
+            if !app_column_loaded(a, p.clone()) { out.push(p) }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The files just above and below the cursor, for preloading images.
+pub fn app_near(a: App) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let here = a.browser.here()
+    match a.browser.columns.get_view(here.clone()) {
+        .Some(col) => {
+            let i = col.cursor
+            if i >= col.entries.len() { return out }
+            if i > 0u64 {
+                if !col.entries[i - 1u64].is_dir() {
+                    out.push(std.path.join(here.clone(), col.entries[i - 1u64].name.clone()))
+                }
+            }
+            if i + 1u64 < col.entries.len() {
+                if !col.entries[i + 1u64].is_dir() {
+                    out.push(std.path.join(here, col.entries[i + 1u64].name.clone()))
+                }
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+/// The next preview to ask the loader for: `(path, is_dir, near)`. `None` when nothing changed.
+pub fn app_next_request(mut a: App, cols: u16, rows: u16) -> Option<(str, bool, Vec<str>)> {
+    let target = app_target(a)
+    match target {
+        .None => {
+            if !a.requested.is_empty() {
+                a.requested = ""
+                a.request_dir = false
+                a.request_key = ""
+                a.preview_id = 0u64
+                a.preview = bangercore.Preview.Empty
+                a.dirty = true
+            }
+            .None
+        }
+        .Some((path, dir)) => {
+            let key = "${path}|${cols}|${rows}"
+            if a.request_key == key { return .None }
+            a.request_key = key
+            a.requested = path.clone()
+            a.request_dir = dir
+            a.preview_id = 0u64
+            if !dir { a.preview = bangercore.Preview.Empty }
+            a.dirty = true
+            let near = if dir { Vec.new<str>() } else { app_near(a) }
+            .Some((path, dir, near))
+        }
+    }
+}
+
+/// A forced folder reload (`set sort`, `reload_cwd`, after an op). `main` runs it, then clears it.
+pub fn app_next_reload(mut a: App) -> Option<str> {
+    match std.mem.take(mut a.reload) {
+        .Some(p) => .Some(p),
+        .None => .None
+    }
+}
+
+/// Remembers the first path an operation created, so the next loaded folder puts the cursor there.
+pub fn app_after_op(mut a: App, created: Vec<str>) {
+    a.request_key = ""
+    a.preview_id = 0u64
+    a.reload = .Some(a.browser.here())
+    if created.len() > 0u64 { a.focus_after = .Some(created[0].clone()) }
+    a.dirty = true
+}
+
+fn app_key_of(k: bangercore.Key) -> bangercore.Key {
+    bangercore.Key { code: k.code, mods: k.mods }
+}
+
+/// Printable keys arrive with SHIFT set on some terminals; the binds spell them without it.
+fn app_plain(k: bangercore.Key) -> bangercore.Key {
+    if k.code >= 32u32 && k.code != 127u32 && k.code < 1114112u32 && (k.mods & 6u8) == 0u8 {
+        return bangercore.Key { code: k.code, mods: k.mods & 8u8 }
+    }
+    app_key_of(k)
+}
+
+fn app_printable(k: bangercore.Key) -> bool {
+    let p = app_plain(k)
+    p.code >= 32u32 && p.code != 127u32 && p.code < 1114112u32
+}
+
+fn app_key_text(k: bangercore.Key) -> str {
+    let p = app_plain(k)
+    if app_printable(p) { return std.text.from_scalar(p.code) }
+    ""
+}
+
+pub fn app_macros(a: App) -> bangercore.Macros {
+    let m = bangercore.Macros {}
+    m.dir = a.browser.here()
+    m.file = app_selected_path(a)
+    m.selection = a.browser.selection()
+    m.buffer = a.browser.buffer.clone()
+    let tagged: Vec<str> = Vec.new<str>()
+    for pair in a.browser.tagged.entries() { tagged.push(pair.0.clone()) }
+    m.tagged = move tagged
+    m.confdir = a.confdir.clone()
+    m.home = a.home.clone()
+    m.any = a.any.clone()
+    m
+}
+
+/// Runs one command line through the parser and `dispatch`, applying the typed count to the first.
+fn app_command(mut a: App, move line: str, count: Option<u64>) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = Vec.new<bangercore.Effect>()
+    let cmds = bangercore.parse_commands(line, a.config.aliases)
+    let first = true
+    for c0 in cmds {
+        let c = bangercore.Command {
+            name: c0.name.clone()
+            rest: c0.rest.clone()
+            count: if first { count } else { c0.count },
+        }
+        first = false
+        let m = app_macros(a)
+        let page = a.page
+        for e in bangercore.dispatch(mut a.browser, c, m, page) { out.push(e.clone()) }
+    }
+    a.dirty = true
+    out
+}
+
+fn app_console(text: str, cursor: Option<u64>) -> bangercore.Console {
+    let at = match cursor {
+        .Some(n) => n,
+        .None => text.len(),
+    }
+    bangercore.Console { text: text.clone(), cursor: at, history: Vec.new<str>(), at: .None }
+}
+
+/// A key while the console is open: the console binds edit it, printable keys type.
+fn app_console_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    let con = std.mem.take(mut a.console) ?? bangercore.Console {}
+    let keep = true
+    let out: Vec<bangercore.Effect> = Vec.new<bangercore.Effect>()
+    let plain = app_plain(k)
+    let typed = "${con.text}"
+    let step = bangercore.KeyMap.feed(a.console_keys, mut a.console_buf, app_plain(k))
+    match step {
+        bangercore.Step.Run { command, .. } => {
+            let edit = if command.starts_with("console_") { command[8u64..command.len()].clone() } else { command.clone() }
+            match bangercore.Console.apply(mut con, edit) {
+                bangercore.ConsoleResult.Execute { .. } => {
+                    keep = false
+                    for e in app_command(mut a, move typed, .None) { out.push(e.clone()) }
+                },
+                bangercore.ConsoleResult.Close => { keep = false },
+                bangercore.ConsoleResult.None => {},
+            }
+        },
+        bangercore.Step.Miss => {
+            if plain.code == terminal.KEY_ENTER {
+                match bangercore.Console.apply(mut con, "execute") {
+                    bangercore.ConsoleResult.Execute { .. } => {
+                        keep = false
+                        for e in app_command(mut a, move typed, .None) { out.push(e.clone()) }
+                    },
+                    _ => {},
+                }
+            } else if plain.code == terminal.KEY_ESCAPE {
+                keep = false
+            } else if plain.code == terminal.KEY_BACKSPACE || plain.code == terminal.KEY_DELETE {
+                let _ = bangercore.Console.apply(mut con, "delete")
+            } else if app_printable(plain) {
+                bangercore.Console.insert(mut con, app_key_text(plain))
+            }
+        },
+        bangercore.Step.Pending => {},
+    }
+    if keep {
+        a.console = .Some(con)
+    } else {
+        a.console = .None
+    }
+    a.dirty = true
+    out.push(bangercore.Effect.Redraw)
+    out
+}
+
+/// One key press. A pending confirm takes any key as y/N; the console takes typing; else the binds.
+pub fn app_key(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    if a.pending is .Some(_) {
+        return app_confirmed(mut a, k.code == 121u32 || k.code == 89u32)
+    }
+    if a.console is .Some(_) {
+        return app_console_key(mut a, k)
+    }
+    let step = bangercore.KeyMap.feed(a.keys, mut a.buf, app_plain(k))
+    match step {
+        bangercore.Step.Pending => {
+            a.dirty = true
+            [bangercore.Effect.Redraw]
+        },
+        bangercore.Step.Miss => app_miss(mut a, k),
+        bangercore.Step.Run { command, count, any } => {
+            a.any = match any {
+                .Some(x) => app_key_text(x),
+                .None => "",
+            }
+            app_command(mut a, command, count)
+        },
+    }
+}
+
+fn app_miss(mut a: App, k: bangercore.Key) -> Vec<bangercore.Effect> {
+    a.any = ""
+    a.dirty = true
+    if k.code == 113u32 && (k.mods & 6u8) == 0u8 {
+        return [bangercore.Effect.Quit { all: false }]
+    }
+    [bangercore.Effect.Redraw]
+}
+
+/// The y/N answer to a `Confirm`. `y` alone runs the exact op the effect carried.
+pub fn app_confirmed(mut a: App, yes: bool) -> Vec<bangercore.Effect> {
+    let out: Vec<bangercore.Effect> = Vec.new<bangercore.Effect>()
+    match std.mem.take(mut a.pending) {
+        .Some(op) => {
+            a.question = ""
+            a.message = ""
+            a.bad = false
+            a.dirty = true
+            if yes { out.push(bangercore.Effect.Run { op: op }) }
+        },
+        .None => {}
+    }
+    out
+}
+
+fn app_toggle(move value: str) -> str {
+    if value == "true" { return "false" }
+    if value == "false" { return "true" }
+    value
+}
+
+/// Stores a setting the app owns. `NAME!` with no value flips the value the app already holds.
+fn app_setting(mut a: App, name: str, value: str) {
+    let toggled = name.ends_with("!")
+    let key = if toggled { name[0u64..name.len() - 1u64].clone() } else { name.clone() }
+    let mut_value = value.clone()
+    if toggled && value.is_empty() {
+        let held = a.settings.lookup(key.clone()) ?? "false"
+        mut_value = app_toggle(move held)
+    }
+    a.settings.insert(key, mut_value)
+    a.dirty = true
+}
+
+fn app_text_preview(path: str) -> bangercore.Preview {
+    bangercore.Preview.Message { text: "image: $path" }
+}
+
+/// Takes a loader answer. Folders always go into the browser; only the newest preview is shown.
+pub fn app_loaded(mut a: App, move r: bangercore.Loaded) {
+    match r {
+        bangercore.Loaded.Shown { id, path, preview } => {
+            if id == a.preview_id {
+                a.preview = if !a.images {
+                    match preview {
+                        bangercore.Preview.Image { .. } => app_text_preview(path.clone()),
+                        other => other,
+                    }
+                } else {
+                    preview
+                }
+                a.dirty = true
+            }
+        },
+        bangercore.Loaded.Near { .. } => {},
+        bangercore.Loaded.Folder { column } => {
+            let path = column.path.clone()
+            let was_dir = a.request_dir && path == a.requested
+            let entries = column.entries.clone()
+            a.browser.put_column(move column)
+            if was_dir {
+                a.preview = bangercore.Preview.Dir { entries: entries }
+                a.request_dir = false
+                a.dirty = true
+            }
+            match std.mem.take(mut a.focus_after) {
+                .Some(want) => {
+                    if path == a.browser.here() {
+                        app_focus(mut a, want)
+                    }
+                }
+                .None => {}
+            }
+            a.dirty = true
+        },
+    }
+}
+
+fn app_focus(mut a: App, path: str) {
+    let here = a.browser.here()
+    match a.browser.columns.get_view(here.clone()) {
+        .Some(col) => {
+            let i = 0u64
+            let found = false
+            while i < col.entries.len() {
+                if std.path.join(here, col.entries[i].name.clone()) == path {
+                    found = true
+                    break
+                }
+                i += 1u64
+            }
+            if found { bangercore.Browser.move_to(mut a.browser, i.to_i64()) }
+        }
+        .None => {}
+    }
+}
+
+/// A state-only effect is applied here. An effect `main` must run (child, op, source) comes back.
+pub fn app_effect(mut a: App, e: bangercore.Effect) -> Option<bangercore.Effect> {
+    match e {
+        bangercore.Effect.Redraw => {
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Quit { .. } => {
+            a.quit = true
+            .None
+        },
+        bangercore.Effect.Load { path } => {
+            a.reload = .Some(path.clone())
+            a.request_key = ""
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Notify { text, bad } => {
+            a.message = text.clone()
+            a.bad = bad
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Console { text, cursor } => {
+            a.console = .Some(app_console(text, cursor))
+            a.console_buf = bangercore.KeyBuffer {}
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Confirm { question, op } => {
+            a.question = question.clone()
+            a.message = question.clone()
+            a.bad = true
+            a.pending = .Some(op.clone())
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.SetSetting { name, value } => {
+            app_setting(mut a, name, value)
+            .None
+        },
+        bangercore.Effect.App { command } => {
+            a.message = "not wired yet: ${command.name}"
+            a.bad = false
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Pager { .. } => {
+            a.message = "not wired yet: pager"
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.Pick { .. } => {
+            a.message = "not wired yet: pick"
+            a.dirty = true
+            .None
+        },
+        bangercore.Effect.BulkRename { .. } => {
+            a.message = "not wired yet: bulkrename"
+            a.dirty = true
+            .None
+        },
+        other => .Some(other.clone()),
+    }
+}

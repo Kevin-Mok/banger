@@ -1,0 +1,257 @@
+namespace banger
+
+// `app.blood` holds every decision, so these tests build values by hand and touch no disk.
+
+fn app_test_file(name: str) -> bangercore.Entry {
+    bangercore.Entry { name: name.clone(), kind: .File, size: 2u64 }
+}
+
+fn app_test_dir(name: str) -> bangercore.Entry {
+    bangercore.Entry { name: name.clone(), kind: .Dir }
+}
+
+fn app_test_bind(ctx: bangercore.Context, chord: str, command: str) -> bangercore.Bind {
+    bangercore.Bind { context: ctx, chord: chord.clone(), command: command.clone() }
+}
+
+fn app_test_cursor(a: App, path: str) -> u64 {
+    match a.browser.columns.get_view(path) {
+        .Some(c) => c.cursor,
+        .None => 999u64,
+    }
+}
+
+fn app_test_cfg(binds: Vec<bangercore.Bind>) -> bangercore.Config {
+    bangercore.Config { settings: Map.new<str, str>(), aliases: Map.new<str, str>(), binds: binds.clone(), unsupported: [] }
+}
+
+fn app_test_new(binds: Vec<bangercore.Bind>) -> App {
+    let cfg = app_test_cfg(binds)
+    App.new("/home/u/p", bangercore.ListOptions {}, move cfg, "/home/u", "/home/u/.config/ranger", "ed")
+}
+
+fn app_test_loaded(entries: Vec<bangercore.Entry>, cursor: u64) -> App {
+    let a = app_test_new([app_test_bind(.Browser, "j", "move down=1"), app_test_bind(.Browser, "J", "move down=1")])
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: entries.clone(), cursor: cursor, loaded: true } })
+    a
+}
+
+fn app_test_loaded_cfg(binds: Vec<bangercore.Bind>, entries: Vec<bangercore.Entry>, cursor: u64) -> App {
+    let a = app_test_new(binds)
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: entries.clone(), cursor: cursor, loaded: true } })
+    a
+}
+
+fn app_test_key(code: u32, mods: u8) -> bangercore.Key { bangercore.Key { code: code, mods: mods } }
+
+test "the configured q quits" {
+    let a = app_test_new([app_test_bind(.Browser, "q", "quit")])
+    let effects = app_key(mut a, app_test_key(113u32, 0u8))
+    assert effects.len() == 1u64
+    assert effects[0] == bangercore.Effect.Quit { all: false }
+}
+
+test "an unbound q quits too" {
+    let a = app_test_new([])
+    assert app_key(mut a, app_test_key(113u32, 0u8)) == [bangercore.Effect.Quit { all: false }]
+}
+
+test "j moves the cursor down one row" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b"), app_test_file("c")], 0u64)
+    let effects = app_key(mut a, app_test_key(106u32, 0u8))
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+    assert effects.contains(bangercore.Effect.Redraw)
+}
+
+test "a count before j moves that many rows" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b"), app_test_file("c"), app_test_file("d")], 0u64)
+    let _ = app_key(mut a, app_test_key(51u32, 0u8))
+    let _ = app_key(mut a, app_test_key(106u32, 0u8))
+    assert app_test_cursor(a, "/home/u/p") == 3u64
+}
+
+test "a pending prefix waits for its second key" {
+    let a = app_test_loaded_cfg([app_test_bind(.Browser, "gg", "move to=0")], [app_test_file("a"), app_test_file("b"), app_test_file("c")], 2u64)
+    let first = app_key(mut a, app_test_key(103u32, 0u8))
+    assert first.contains(bangercore.Effect.Redraw)
+    assert app_test_cursor(a, "/home/u/p") == 2u64
+    let _ = app_key(mut a, app_test_key(103u32, 0u8))
+    assert app_test_cursor(a, "/home/u/p") == 0u64
+}
+
+test "shift is cleared for a printable key" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b")], 0u64)
+    let _ = app_key(mut a, app_test_key(74u32, 1u8))
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+}
+
+test "the console opens, takes keys and runs its line on Enter" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "cd /home/u", cursor: .None })
+    assert a.console is .Some(_)
+    let effects = app_key(mut a, app_test_key(terminal.KEY_ENTER, 0u8))
+    assert a.console is .None
+    assert a.browser.here() == "/home/u"
+    assert effects.contains(bangercore.Effect.Load { path: "/home/u" })
+}
+
+test "typing reaches the console and a console bind is stripped" {
+    let a = app_test_new([app_test_bind(.Console, "a", "console_move right=1"), app_test_bind(.Console, "<C-c>", "console_close")])
+    let _ = app_effect(mut a, bangercore.Effect.Console { text: "xy", cursor: .Some(0u64) })
+    let _ = app_key(mut a, app_test_key(97u32, 0u8))
+    match a.console {
+        .Some(c) => assert c.cursor == 1u64,
+        .None => assert false,
+    }
+    let _ = app_key(mut a, app_test_key(99u32, 4u8))
+    assert a.console is .None
+}
+
+test "a stale preview is dropped and the current one is shown" {
+    let a = app_test_new([])
+    a.preview_id = 4u64
+    app_loaded(mut a, .Shown { id: 3u64, path: "/home/u/p/a", preview: bangercore.Preview.Message { text: "old" } })
+    assert a.preview is bangercore.Preview.Empty
+    app_loaded(mut a, .Shown { id: 4u64, path: "/home/u/p/a", preview: bangercore.Preview.Message { text: "new" } })
+    assert a.preview == bangercore.Preview.Message { text: "new" }
+}
+
+test "a loaded folder is stored with its cursor" {
+    let a = app_test_new([])
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: [app_test_file("a"), app_test_file("b")], cursor: 1u64, loaded: true } })
+    match a.browser.columns.get_view("/home/u/p") {
+        .Some(col) => assert col.loaded && col.entries.len() == 2u64 && col.cursor == 1u64,
+        .None => assert false,
+    }
+}
+
+test "after an op the cursor lands on the first created path" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b")], 0u64)
+    app_after_op(mut a, ["/home/u/p/b"])
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p", entries: [app_test_file("a"), app_test_file("b")], cursor: 0u64, loaded: true } })
+    assert app_test_cursor(a, "/home/u/p") == 1u64
+}
+
+test "macros carry file, dir, selection, buffer, tags, confdir, home and any" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b")], 1u64)
+    a.browser.buffer = ["/home/u/p/a"]
+    a.browser.marked.insert("/home/u/p/a")
+    a.browser.tagged.insert("/home/u/p/b", "*")
+    a.any = "x"
+    let m = app_macros(a)
+    assert m.file == "/home/u/p/b"
+    assert m.dir == "/home/u/p"
+    assert m.selection == ["/home/u/p/a"]
+    assert m.buffer == ["/home/u/p/a"]
+    assert m.tagged == ["/home/u/p/b"]
+    assert m.confdir == "/home/u/.config/ranger"
+    assert m.home == "/home/u"
+    assert m.any == "x"
+}
+
+test "confirm runs the exact op on y and cancels on any other key" {
+    let op = bangercore.Op.DeleteForever { paths: ["/home/u/p/a"] }
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Confirm { question: "Confirm deletion of: a (y/N)", op: op.clone() })
+    let effects = app_key(mut a, app_test_key(121u32, 0u8))
+    assert effects == [bangercore.Effect.Run { op: op.clone() }]
+    assert a.pending is .None
+    let _ = app_effect(mut a, bangercore.Effect.Confirm { question: "Confirm deletion of: a (y/N)", op: op.clone() })
+    let _ = app_key(mut a, app_test_key(110u32, 0u8))
+    assert a.pending is .None
+}
+
+test "an unknown bad command notifies" {
+    let a = app_test_new([app_test_bind(.Browser, "x", "nosuch")])
+    let effects = app_key(mut a, app_test_key(120u32, 0u8))
+    assert effects.len() == 1u64
+    match effects[0] {
+        bangercore.Effect.Notify { text, bad } => {
+            assert bad
+            assert text.contains("Command not found")
+        },
+        _ => assert false,
+    }
+}
+
+test "a toggle setting flips the value the app holds" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.SetSetting { name: "preview_images!", value: "" })
+    assert a.settings.lookup("preview_images") == .Some("true")
+    let _ = app_effect(mut a, bangercore.Effect.SetSetting { name: "preview_images!", value: "" })
+    assert a.settings.lookup("preview_images") == .Some("false")
+}
+
+test "a plain setting stores its value" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.SetSetting { name: "preview_images", value: "false" })
+    assert a.settings.lookup("preview_images") == .Some("false")
+}
+
+test "a command only the app can run says it is not wired" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.App { command: bangercore.Command { name: "help" } })
+    assert a.message == "not wired yet: help"
+}
+
+test "notify sets the message and abort clears it" {
+    let a = app_test_new([])
+    let _ = app_effect(mut a, bangercore.Effect.Notify { text: "boom", bad: true })
+    assert a.message == "boom" && a.bad
+    let _ = app_effect(mut a, bangercore.Effect.Notify { text: "", bad: false })
+    assert a.message == "" && !a.bad
+}
+
+test "a preview is requested once per target and view size" {
+    let a = app_test_loaded([app_test_file("a"), app_test_file("b")], 0u64)
+    let first = app_next_request(mut a, 80u16, 24u16)
+    match first {
+        .Some(pair) => {
+            assert pair.0 == "/home/u/p/a"
+            assert !pair.1
+            assert pair.2 == ["/home/u/p/b"]
+        },
+        .None => assert false,
+    }
+    assert a.preview_id == 0u64
+    assert app_next_request(mut a, 80u16, 24u16) is .None
+    let _ = app_key(mut a, app_test_key(106u32, 0u8))
+    match app_next_request(mut a, 80u16, 24u16) {
+        .Some(pair) => assert pair.0 == "/home/u/p/b",
+        .None => assert false,
+    }
+}
+
+test "a folder preview takes the loaded folder with the user's sort" {
+    let a = app_test_loaded([app_test_dir("d")], 0u64)
+    match app_next_request(mut a, 80u16, 24u16) {
+        .Some(pair) => assert pair.1,
+        .None => assert false,
+    }
+    app_loaded(mut a, .Folder { column: bangercore.Column { path: "/home/u/p/d", entries: [app_test_dir("inner"), app_test_file("z")], cursor: 0u64, loaded: true } })
+    match a.preview {
+        bangercore.Preview.Dir { entries } => assert entries.len() == 2u64 && entries[1].name == "z",
+        _ => assert false,
+    }
+}
+
+test "an image becomes text when the terminal cannot show it" {
+    let a = app_test_new([])
+    app_show_images(mut a, false)
+    app_loaded(mut a, .Shown { id: 0u64, path: "/home/u/p/shot.png", preview: bangercore.Preview.Image { png: "/home/u/p/shot.png", width: 4u32, height: 3u32 } })
+    match a.preview {
+        bangercore.Preview.Message { text } => assert text.contains("shot.png"),
+        _ => assert false,
+    }
+}
+
+test "the open folder, its parent and the selected folder are asked for once" {
+    let fresh = app_test_new([])
+    let asked = app_folders(fresh)
+    assert asked == ["/home/u/p", "/home/u"]
+    let a = app_test_loaded([app_test_dir("d")], 0u64)
+    let folders = app_folders(a)
+    assert !folders.contains("/home/u/p")
+    assert folders.contains("/home/u")
+    assert folders.contains("/home/u/p/d")
+}
